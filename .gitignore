@@ -1,0 +1,4 @@
+/target
+# Plots made by `aeromorph run`
+*-cp.svg
+*-cp-*.svg
