@@ -10,14 +10,19 @@ pub enum Run {
     Sweep(Sweep),
 }
 
-/// The same wing at the same speed, tried at many angles.
+/// One or more wings, each tried at the same angles so they can be compared.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sweep {
+    /// Angles of attack in radians, increasing.
+    pub alphas: Vec<f64>,
+    pub wings: Vec<SweptWing>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweptWing {
     pub name: String,
     pub airfoil: Airfoil,
     pub mach: f64,
-    /// Angles of attack in radians, increasing.
-    pub alphas: Vec<f64>,
     pub outputs: Vec<Quantity>,
 }
 

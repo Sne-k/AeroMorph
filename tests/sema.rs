@@ -194,7 +194,8 @@ fn a_sweep_covers_every_angle_including_the_end() {
             "angle {i} is {angle}"
         );
     }
-    assert_eq!(found[0].outputs, [Quantity::Cl]);
+    assert_eq!(found[0].wings.len(), 1);
+    assert_eq!(found[0].wings[0].outputs, [Quantity::Cl]);
 }
 
 #[test]
@@ -207,7 +208,7 @@ fn steps_that_miss_the_end_stop_before_it() {
 }
 
 #[test]
-fn one_sweep_can_hold_several_solves_and_keeps_the_order() {
+fn wings_in_one_sweep_stay_together_and_in_order() {
     let source = "let f = naca(\"0012\") let g = naca(\"2412\")
         solve f at { mach: 0.1, alpha: 5deg } output CL
         sweep a in 0deg..12deg step 1deg {
@@ -218,8 +219,14 @@ fn one_sweep_can_hold_several_solves_and_keeps_the_order() {
     let analysis = check(source).expect("should be accepted");
     assert!(matches!(
         analysis.runs.as_slice(),
-        [Run::Single(_), Run::Sweep(_), Run::Sweep(_), Run::Single(_)]
+        [Run::Single(_), Run::Sweep(_), Run::Single(_)]
     ));
+    let names: Vec<String> = sweeps(source)[0]
+        .wings
+        .iter()
+        .map(|wing| format!("{} {}", wing.name, wing.airfoil))
+        .collect();
+    assert_eq!(names, ["f NACA 0012", "g NACA 2412"]);
     assert_eq!(
         analysis.warnings.len(),
         1,
@@ -297,5 +304,16 @@ fn sweeps_must_make_sense() {
         &format!("let a = naca(\"0012\") sweep a in {range} {{ {BODY} }}"),
         "a in",
         "already defined",
+    );
+}
+
+#[test]
+fn a_sweep_holds_at_most_eight_wings() {
+    let range = "0deg..5deg step 1deg";
+    assert!(check(&sweep(range, &format!("{BODY} ").repeat(8))).is_ok());
+    rejects(
+        &sweep(range, &format!("{BODY} ").repeat(9)),
+        "solve",
+        "at most 8 wings",
     );
 }

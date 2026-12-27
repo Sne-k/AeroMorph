@@ -1,0 +1,12 @@
+let symmetric = naca("0012")
+let curved = naca("2412")
+let very_curved = naca("4412")
+
+sweep a in -4deg..10deg step 1deg {
+    solve symmetric at { mach: 0.1, alpha: a }
+    output CL
+    solve curved at { mach: 0.1, alpha: a }
+    output CL
+    solve very_curved at { mach: 0.1, alpha: a }
+    output CL
+}

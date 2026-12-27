@@ -2,8 +2,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use aeromorph::ir::{Case, Quantity, Run, Sweep};
-use aeromorph::plot::{lift_svg, pressure_svg};
+use aeromorph::ir::{Case, Quantity, Run, Sweep, SweptWing};
+use aeromorph::plot::{LiftLine, lift_svg, pressure_svg};
 use aeromorph::sema::{Analysis, analyze};
 use aeromorph::solver::{Solution, SolveError, Solver};
 use aeromorph::syntax::{Span, line_col, parse};
@@ -80,64 +80,103 @@ fn run_case(solver: &mut Solver, path: &str, index: usize, case: &Case) -> Resul
 }
 
 fn run_sweep(solver: &mut Solver, path: &str, index: usize, sweep: &Sweep) -> Result<(), String> {
-    println!(
-        "{} ({}) at mach {}, {} angles",
-        sweep.name,
-        sweep.airfoil,
-        sweep.mach,
-        sweep.alphas.len()
-    );
-    let results: Vec<Result<Solution, SolveError>> = sweep
-        .alphas
-        .iter()
-        .map(|&alpha| solver.solve(&sweep.airfoil, sweep.mach, alpha))
-        .collect();
+    println!("sweep over {} angles", sweep.alphas.len());
+    let mut results: Vec<Vec<Result<Solution, SolveError>>> = Vec::new();
+    for wing in &sweep.wings {
+        println!("  {}: {} at mach {}", wing.name, wing.airfoil, wing.mach);
+        let solved = sweep
+            .alphas
+            .iter()
+            .map(|&alpha| solver.solve(&wing.airfoil, wing.mach, alpha));
+        results.push(solved.collect());
+    }
 
-    let shows = |quantity| sweep.outputs.contains(&quantity);
-    print!("     alpha");
-    for (quantity, name) in [(Quantity::Cl, "CL"), (Quantity::Cd, "CD")] {
-        if shows(quantity) {
-            print!("{name:>10}");
+    // The same wing may appear at several speeds, so then the speed is part of its name.
+    let title = |wing: &SweptWing| {
+        let repeats = sweep.wings.iter().filter(|w| w.name == wing.name).count() > 1;
+        if repeats {
+            format!("{} M{}", wing.name, wing.mach)
+        } else {
+            wing.name.clone()
+        }
+    };
+
+    // One column per wing and quantity, each as wide as its heading needs.
+    let mut columns = Vec::new();
+    for (wing, solved) in sweep.wings.iter().zip(&results) {
+        for (quantity, name) in [(Quantity::Cl, "CL"), (Quantity::Cd, "CD")] {
+            if wing.outputs.contains(&quantity) {
+                let heading = format!("{} {name}", title(wing));
+                let width = heading.len().max(8) + 2;
+                columns.push((quantity, heading, width, solved));
+            }
         }
     }
+    print!("     alpha");
+    for (_, heading, width, _) in &columns {
+        print!("{heading:>width$}");
+    }
     println!();
-    let mut problems: Vec<String> = Vec::new();
-    for (alpha, result) in sweep.alphas.iter().zip(&results) {
+    for (row, alpha) in sweep.alphas.iter().enumerate() {
         print!("{:>10.2}", alpha.to_degrees());
-        match result {
-            Ok(solution) => {
-                if shows(Quantity::Cl) {
-                    print!("{:>10.4}", solution.cl);
-                }
-                if let Some(cd) = solution.cd.filter(|_| shows(Quantity::Cd)) {
-                    print!("{cd:>10.4}");
-                }
-            }
-            Err(error) => {
-                print!("  no answer");
-                let problem = error.to_string();
-                if !problems.contains(&problem) {
-                    problems.push(problem);
-                }
+        for (quantity, _, width, solved) in &columns {
+            let value = solved[row]
+                .as_ref()
+                .ok()
+                .and_then(|solution| match quantity {
+                    Quantity::Cl => Some(solution.cl),
+                    Quantity::Cd => solution.cd,
+                    Quantity::Cp => None,
+                });
+            match value {
+                // Rounding can leave a tiny negative number, which would print as -0.0000.
+                Some(value) if value.abs() < 0.00005 => print!("{:>width$.4}", 0.0),
+                Some(value) => print!("{value:>width$.4}"),
+                None => print!("{:>width$}", "-"),
             }
         }
         println!();
     }
-    if results.iter().all(Result::is_err) {
-        return Err(format!("error: {}", problems.join("; ")));
+
+    let mut problems: Vec<String> = Vec::new();
+    for (wing, solved) in sweep.wings.iter().zip(&results) {
+        for error in solved.iter().filter_map(|result| result.as_ref().err()) {
+            let problem = format!("no answer for {} where it says -: {error}", title(wing));
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
+        }
+    }
+    if results.iter().flatten().all(Result::is_err) {
+        return Err(format!("error: {}", problems.join("\nerror: ")));
     }
     for problem in problems {
-        println!("  No answer means: {problem}");
+        println!("  {problem}");
     }
-    if shows(Quantity::Cd) {
+    if columns
+        .iter()
+        .any(|(quantity, ..)| *quantity == Quantity::Cd)
+    {
         println!("  CD is from shock waves only; friction is not included");
     }
-    if shows(Quantity::Cl) {
-        let lift: Vec<Option<f64>> = results
-            .iter()
-            .map(|r| r.as_ref().ok().map(|solution| solution.cl))
-            .collect();
-        let file = save_plot(path, "cl", index, &lift_svg(sweep, &lift))?;
+
+    let lines: Vec<LiftLine> = sweep
+        .wings
+        .iter()
+        .zip(&results)
+        .filter(|(wing, solved)| {
+            wing.outputs.contains(&Quantity::Cl) && solved.iter().any(Result::is_ok)
+        })
+        .map(|(wing, solved)| LiftLine {
+            wing,
+            lift: solved
+                .iter()
+                .map(|result| result.as_ref().ok().map(|solution| solution.cl))
+                .collect(),
+        })
+        .collect();
+    if !lines.is_empty() {
+        let file = save_plot(path, "cl", index, &lift_svg(&sweep.alphas, &lines))?;
         println!("  Lift chart saved to {file}");
     }
     Ok(())
@@ -151,7 +190,11 @@ fn time(path: &str) -> Result<(), String> {
     for run in check(path)?.runs {
         match run {
             Run::Single(case) => points.push((case.airfoil, case.mach, case.alpha)),
-            Run::Sweep(s) => points.extend(s.alphas.iter().map(|&a| (s.airfoil, s.mach, a))),
+            Run::Sweep(sweep) => {
+                for wing in &sweep.wings {
+                    points.extend(sweep.alphas.iter().map(|&a| (wing.airfoil, wing.mach, a)));
+                }
+            }
         }
     }
     let afresh = || -> Vec<_> {

@@ -48,6 +48,25 @@ sweep a in -4deg..10deg step 1deg {
 
 ![Lift coefficient of a NACA 0012 airfoil rising in an almost straight line from -0.49 at -4 degrees to 1.21 at 10 degrees](docs/sweep-plot.svg)
 
+Put several wings in one sweep to compare them on the same chart:
+
+```text
+let symmetric = naca("0012")
+let curved = naca("2412")
+let very_curved = naca("4412")
+
+sweep a in -4deg..10deg step 1deg {
+    solve symmetric at { mach: 0.1, alpha: a }
+    output CL
+    solve curved at { mach: 0.1, alpha: a }
+    output CL
+    solve very_curved at { mach: 0.1, alpha: a }
+    output CL
+}
+```
+
+![Lift of three airfoils against angle: three nearly parallel lines, with the more curved airfoils lifting more at every angle](docs/compare-plot.svg)
+
 ## Try it
 
 You need a recent version of [Rust](https://rustup.rs). Then:
@@ -58,6 +77,7 @@ cd AeroMorph
 cargo run -- run demo.aero
 cargo run -- run supersonic.aero
 cargo run -- run sweep.aero
+cargo run -- run compare.aero
 ```
 
 `cargo run -- parse demo.aero` shows how AeroMorph understands a file, and
@@ -71,7 +91,7 @@ cargo run -- run sweep.aero
 | `let wing = diamond(0.1)` | Name a diamond shape, here 10% as thick as it is long |
 | `solve foil at { mach: 0.1, alpha: 5deg }` | Set the air speed and the angle of attack (`deg` or `rad`) |
 | `output CL, CD, CP` | Ask for lift, shock drag (supersonic only) or the pressure plot |
-| `sweep a in -4deg..10deg step 1deg { ... }` | Repeat the `solve` lines inside for each angle, using `alpha: a` |
+| `sweep a in -4deg..10deg step 1deg { ... }` | Repeat the `solve` lines inside for each angle, using `alpha: a`. Up to eight wings share one chart |
 
 Requests that make no sense are rejected, with the place in the file:
 

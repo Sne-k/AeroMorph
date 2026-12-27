@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::geometry::{Airfoil, Diamond, Naca4};
-use crate::ir::{Case, Quantity, Run, Sweep};
+use crate::ir::{Case, Quantity, Run, Sweep, SweptWing};
 use crate::syntax::Span;
 use crate::syntax::ast::{Expr, ExprKind, Field, Ident, Program, Stmt, StmtKind};
 
@@ -36,6 +36,8 @@ const STALL_WARNING_DEG: f64 = 10.0;
 const MAX_ALPHA_DEG: f64 = 20.0;
 const MAX_MACH: f64 = 5.0;
 const MAX_SWEEP_ANGLES: usize = 1000;
+/// As many as the chart has clearly different colours for.
+const MAX_SWEEP_WINGS: usize = 8;
 
 /// Checks a program, stopping at the first error.
 pub fn analyze(program: &Program) -> Result<Analysis, Diagnostic> {
@@ -54,9 +56,18 @@ struct Range<'a> {
     span: Span,
 }
 
+/// A `solve` line whose outputs are still being collected.
+struct Solve {
+    wing: SweptWing,
+    alpha: Alpha,
+    span: Span,
+}
+
 #[derive(Default)]
 struct Analyzer<'a> {
     airfoils: HashMap<&'a str, Airfoil>,
+    /// The wings of the sweep being checked.
+    swept: Vec<SweptWing>,
     runs: Vec<Run>,
     warnings: Vec<Diagnostic>,
 }
@@ -64,22 +75,22 @@ struct Analyzer<'a> {
 impl<'a> Analyzer<'a> {
     /// Checks the whole program, or the inside of a sweep if `range` is given.
     fn block(&mut self, statements: &'a [Stmt], range: Option<&Range>) -> Result<(), Diagnostic> {
-        // The `solve` that the next `output` belongs to, and where it is.
-        let mut open: Option<(Run, Span)> = None;
+        // The `solve` that the next `output` belongs to.
+        let mut open: Option<Solve> = None;
         for statement in statements {
             match &statement.kind {
                 StmtKind::Output { names } => {
-                    let Some((run, _)) = &mut open else {
+                    let Some(solve) = &mut open else {
                         return fail(
                             "`output` needs a `solve` line before it, inside the same sweep if there is one",
                             statement.span,
                         );
                     };
-                    add_outputs(run, names)?;
+                    add_outputs(solve, names)?;
                 }
                 StmtKind::Solve { target, conditions } => {
-                    let run = self.solve(target, conditions, statement.span, range)?;
-                    self.finish(open.replace((run, statement.span)))?;
+                    let solve = self.solve(target, conditions, statement.span, range)?;
+                    self.finish(open.replace(solve))?;
                 }
                 StmtKind::Let { name, .. } if range.is_some() => {
                     return fail(
@@ -109,14 +120,26 @@ impl<'a> Analyzer<'a> {
                             variable.span,
                         );
                     }
-                    if !body
+                    let mut solves = body
                         .iter()
-                        .any(|s| matches!(s.kind, StmtKind::Solve { .. }))
-                    {
+                        .filter(|s| matches!(s.kind, StmtKind::Solve { .. }));
+                    if let Some(extra) = solves.clone().nth(MAX_SWEEP_WINGS) {
+                        return fail(
+                            format!(
+                                "a sweep can compare at most {MAX_SWEEP_WINGS} wings; put the rest in another sweep"
+                            ),
+                            extra.span,
+                        );
+                    }
+                    if solves.next().is_none() {
                         return fail("this sweep needs a `solve` line inside it", variable.span);
                     }
                     let range = angle_range(&variable.name, start, end, step)?;
                     self.block(body, Some(&range))?;
+                    self.runs.push(Run::Sweep(Sweep {
+                        alphas: range.alphas,
+                        wings: std::mem::take(&mut self.swept),
+                    }));
                 }
             }
         }
@@ -129,7 +152,7 @@ impl<'a> Analyzer<'a> {
         conditions: &[Field],
         span: Span,
         range: Option<&Range>,
-    ) -> Result<Run, Diagnostic> {
+    ) -> Result<Solve, Diagnostic> {
         let Some(&airfoil) = self.airfoils.get(target.name.as_str()) else {
             return fail(
                 format!(
@@ -141,56 +164,54 @@ impl<'a> Analyzer<'a> {
         };
         let (mach, alpha) = flow(conditions, span, range, &mut self.warnings)?;
         check_shape_suits_speed(&airfoil, mach, target)?;
-        let name = target.name.clone();
-        let outputs = Vec::new();
-        match (alpha, range) {
-            (Alpha::Swept(alphas), _) => Ok(Run::Sweep(Sweep {
-                name,
-                airfoil,
-                mach,
-                alphas,
-                outputs,
-            })),
-            (Alpha::Fixed(_), Some(range)) => fail(
+        if let (Alpha::Fixed(_), Some(range)) = (&alpha, range) {
+            return fail(
                 format!(
                     "this `solve` does not use `{0}`, so every run would be the same; write alpha: {0}",
                     range.variable
                 ),
                 span,
-            ),
-            (Alpha::Fixed(alpha), None) => Ok(Run::Single(Case {
-                name,
-                airfoil,
-                mach,
-                alpha,
-                outputs,
-            })),
+            );
         }
+        let wing = SweptWing {
+            name: target.name.clone(),
+            airfoil,
+            mach,
+            outputs: Vec::new(),
+        };
+        Ok(Solve { wing, alpha, span })
     }
 
     /// Accepts a `solve` once all its outputs are known.
-    fn finish(&mut self, solve: Option<(Run, Span)>) -> Result<(), Diagnostic> {
-        let Some((run, span)) = solve else {
+    fn finish(&mut self, solve: Option<Solve>) -> Result<(), Diagnostic> {
+        let Some(Solve { wing, alpha, span }) = solve else {
             return Ok(());
         };
-        let (Run::Single(Case { outputs, .. }) | Run::Sweep(Sweep { outputs, .. })) = &run;
-        if outputs.is_empty() {
+        if wing.outputs.is_empty() {
             return fail(
                 "nothing is asked of this `solve`; add a line after it such as: output CL",
                 span,
             );
         }
-        self.runs.push(run);
+        match alpha {
+            Alpha::Swept => self.swept.push(wing),
+            Alpha::Fixed(alpha) => self.runs.push(Run::Single(Case {
+                name: wing.name,
+                airfoil: wing.airfoil,
+                mach: wing.mach,
+                alpha,
+                outputs: wing.outputs,
+            })),
+        }
         Ok(())
     }
 }
 
-fn add_outputs(run: &mut Run, names: &[Ident]) -> Result<(), Diagnostic> {
-    let is_sweep = matches!(run, Run::Sweep(_));
-    let (Run::Single(Case { mach, outputs, .. }) | Run::Sweep(Sweep { mach, outputs, .. })) = run;
+fn add_outputs(solve: &mut Solve, names: &[Ident]) -> Result<(), Diagnostic> {
+    let outputs = &mut solve.wing.outputs;
     for name in names {
-        let quantity = quantity(name, *mach)?;
-        if is_sweep && quantity == Quantity::Cp {
+        let quantity = quantity(name, solve.wing.mach)?;
+        if quantity == Quantity::Cp && matches!(solve.alpha, Alpha::Swept) {
             return fail(
                 "`CP` would draw a separate plot for every angle; ask for it in a `solve` outside the sweep",
                 name.span,
@@ -312,13 +333,15 @@ fn check_shape_suits_speed(airfoil: &Airfoil, mach: f64, target: &Ident) -> Resu
     }
 }
 
-/// Angles of attack in radians.
+/// The angle of attack of a `solve`.
 enum Alpha {
+    /// In radians.
     Fixed(f64),
-    Swept(Vec<f64>),
+    /// Every angle of the sweep it is in.
+    Swept,
 }
 
-/// Returns the Mach number and the angle or angles of attack.
+/// Returns the Mach number and the angle of attack.
 fn flow(
     conditions: &[Field],
     solve: Span,
@@ -340,7 +363,7 @@ fn flow(
             "alpha" => {
                 alpha = Some(match (&field.value.kind, range) {
                     (ExprKind::Name(name), Some(range)) if name == range.variable => {
-                        (Alpha::Swept(range.alphas.clone()), range.span)
+                        (Alpha::Swept, range.span)
                     }
                     (ExprKind::Name(name), _) => {
                         return fail(format!("`{name}` is not an angle"), field.value.span);
@@ -372,7 +395,10 @@ fn flow(
             if mach < 1.0 {
                 let steepest = match &alpha {
                     Alpha::Fixed(alpha) => alpha.abs(),
-                    Alpha::Swept(alphas) => alphas.iter().fold(0.0, |m: f64, a| m.max(a.abs())),
+                    Alpha::Swept => range
+                        .into_iter()
+                        .flat_map(|range| &range.alphas)
+                        .fold(0.0, |most: f64, alpha| most.max(alpha.abs())),
                 };
                 check_stall(steepest, span, warnings)?;
             }

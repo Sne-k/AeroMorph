@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use crate::geometry::Point;
-use crate::ir::{Case, Sweep};
+use crate::ir::{Case, SweptWing};
 use crate::solver::{PressurePoint, Solution};
 
 const WIDTH: f64 = 760.0;
@@ -14,6 +14,11 @@ const BOTTOM: f64 = 440.0;
 
 const UPPER: &str = "#257de0";
 const LOWER: &str = "#f47230";
+/// Colours for compared wings. The order keeps neighbours easy to tell apart,
+/// also for colour-blind readers.
+const WINGS: [&str; 8] = [
+    "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647",
+];
 const INK: &str = "#191919";
 const MUTED: &str = "#666666";
 const GRID: &str = "#e6e6e6";
@@ -49,10 +54,11 @@ pub fn pressure_svg(case: &Case, solution: &Solution) -> String {
             solution.cl
         ),
     );
-    svg.push_str(&rows(&axis, py));
+    svg.push_str(&rows(&axis, RIGHT, py));
     svg.push_str(&axis_names(
         "Distance from the front of the wing",
         "Pressure coefficient (CP)",
+        RIGHT,
     ));
     let mut add = |line: String| {
         svg.push_str(&line);
@@ -128,29 +134,89 @@ fn cp_near(points: &[PressurePoint], x: f64) -> f64 {
         .map_or(0.0, |p| p.cp)
 }
 
-/// How lift changes with angle. `lift` has one value per angle of the sweep,
+/// One wing on a lift chart. `lift` has one value per angle of the sweep,
 /// or `None` where there is no answer, which leaves a gap in the line.
-pub fn lift_svg(sweep: &Sweep, lift: &[Option<f64>]) -> String {
-    let degrees: Vec<f64> = sweep.alphas.iter().map(|a| a.to_degrees()).collect();
+pub struct LiftLine<'a> {
+    pub wing: &'a SweptWing,
+    pub lift: Vec<Option<f64>>,
+}
+
+/// How lift changes with angle, for one wing or several together.
+/// `alphas` are the angles in radians.
+pub fn lift_svg(alphas: &[f64], lines: &[LiftLine]) -> String {
+    let degrees: Vec<f64> = alphas.iter().map(|a| a.to_degrees()).collect();
     let (first, last) = (degrees[0], degrees[degrees.len() - 1]);
-    let axis = Axis::fit(lift.iter().flatten().copied());
-    let px = |angle: f64| LEFT + (angle - first) / (last - first) * (RIGHT - LEFT);
+    let axis = Axis::fit(
+        lines
+            .iter()
+            .flat_map(|line| line.lift.iter().flatten().copied()),
+    );
+    let compares = lines.len() > 1;
+    // Compared wings are named at the end of their lines, which needs room.
+    let right = if compares { RIGHT - 110.0 } else { RIGHT };
+    let px = |angle: f64| LEFT + (angle - first) / (last - first) * (right - LEFT);
     let py = |cl: f64| BOTTOM - axis.fraction(cl) * (BOTTOM - TOP);
+
+    let one_speed = lines
+        .iter()
+        .all(|line| line.wing.mach == lines[0].wing.mach);
+    let label = |wing: &SweptWing, longest: usize| {
+        let mut name: String = wing.name.chars().take(longest).collect();
+        if name.len() < wing.name.len() {
+            name.push('…');
+        }
+        if !one_speed {
+            write!(name, " M{}", wing.mach).expect("writing to a String cannot fail");
+        }
+        name
+    };
+
+    // The legend wraps onto as many rows as it needs, pushing the chart down.
+    let mut legend = String::new();
+    let (mut x, mut row) = (LEFT, 0.0);
+    for (line, color) in lines.iter().zip(WINGS).filter(|_| compares) {
+        let text = format!("{} ({})", label(line.wing, 24), line.wing.airfoil);
+        let width = 45.0 + 7.5 * text.chars().count() as f64;
+        if x > LEFT && x + width > RIGHT {
+            (x, row) = (LEFT, row + 1.0);
+        }
+        let y = 80.0 + 20.0 * row;
+        writeln!(
+            legend,
+            r#"<line x1="{x:.1}" x2="{:.1}" y1="{y}" y2="{y}" stroke="{color}" stroke-width="2"/><text x="{:.1}" y="{}" fill="{INK}">{text}</text>"#,
+            x + 18.0,
+            x + 25.0,
+            y + 4.5
+        )
+        .expect("writing to a String cannot fail");
+        x += width;
+    }
+    let shift = 20.0 * row;
 
     // Many dots would merge into a thick line, so only short sweeps get them.
     let dots = degrees.len() <= 60;
-    let note = if dots {
-        " Each dot is one calculated angle."
+    let title = if compares {
+        format!("Lift of {} wings compared", lines.len())
     } else {
-        ""
+        format!("Lift of {} at different angles", lines[0].wing.airfoil)
     };
-    let mut svg = header(
-        BOTTOM + 66.0,
-        &format!("Lift of {} at different angles", sweep.airfoil),
-        &format!("Mach {}.{note}", sweep.mach),
-    );
-    svg.push_str(&rows(&axis, py));
-    svg.push_str(&axis_names("Angle of attack", "Lift coefficient (CL)"));
+    let mut notes = Vec::new();
+    if one_speed {
+        notes.push(format!("Mach {}.", lines[0].wing.mach));
+    }
+    if dots {
+        notes.push("Each dot is one calculated angle.".to_string());
+    }
+    let mut svg = header(BOTTOM + 66.0 + shift, &title, &notes.join(" "));
+    svg.push_str(&legend);
+    writeln!(svg, r#"<g transform="translate(0 {shift})">"#)
+        .expect("writing to a String cannot fail");
+    svg.push_str(&rows(&axis, right, py));
+    svg.push_str(&axis_names(
+        "Angle of attack",
+        "Lift coefficient (CL)",
+        right,
+    ));
     let mut add = |line: String| {
         svg.push_str(&line);
         svg.push('\n');
@@ -168,26 +234,60 @@ pub fn lift_svg(sweep: &Sweep, lift: &[Option<f64>]) -> String {
         ));
     }
 
-    let points: Vec<Option<(f64, f64)>> = degrees
-        .iter()
-        .zip(lift)
-        .map(|(&angle, cl)| cl.map(|cl| (px(angle), py(cl))))
-        .collect();
-    for part in points.split(Option::is_none) {
-        let d = path(part.iter().flatten().copied());
-        add(format!(
-            r#"<path d="{d}" fill="none" stroke="{UPPER}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#
-        ));
-    }
-    if dots {
-        for (x, y) in points.iter().flatten() {
+    let mut ends = Vec::new();
+    for (line, color) in lines.iter().zip(WINGS) {
+        let points: Vec<Option<(f64, f64)>> = degrees
+            .iter()
+            .zip(&line.lift)
+            .map(|(&angle, cl)| cl.map(|cl| (px(angle), py(cl))))
+            .collect();
+        for part in points
+            .split(Option::is_none)
+            .filter(|part| !part.is_empty())
+        {
+            let d = path(part.iter().flatten().copied());
             add(format!(
-                r#"<circle cx="{x:.1}" cy="{y:.1}" r="4" fill="{UPPER}" stroke="white" stroke-width="1.5"/>"#
+                r#"<path d="{d}" fill="none" stroke="{color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>"#
+            ));
+        }
+        if dots {
+            for (x, y) in points.iter().flatten() {
+                add(format!(
+                    r#"<circle cx="{x:.1}" cy="{y:.1}" r="4" fill="{color}" stroke="white" stroke-width="1.5"/>"#
+                ));
+            }
+        }
+        if let Some(&(x, y)) = points.iter().flatten().last() {
+            ends.push((x, y, label(line.wing, 12)));
+        }
+    }
+    if compares {
+        for (x, y, name) in spread(ends) {
+            add(format!(
+                r#"<text x="{:.1}" y="{:.1}" fill="{INK}" stroke="white" stroke-width="5" stroke-linejoin="round" paint-order="stroke">{name}</text>"#,
+                x + 10.0,
+                y + 4.5
             ));
         }
     }
-    add("</svg>".to_string());
+    add("</g>\n</svg>".to_string());
     svg
+}
+
+/// Moves labels up or down just enough that none overlap.
+fn spread(mut labels: Vec<(f64, f64, String)>) -> Vec<(f64, f64, String)> {
+    const GAP: f64 = 16.0;
+    labels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for i in 1..labels.len() {
+        labels[i].1 = labels[i].1.max(labels[i - 1].1 + GAP);
+    }
+    // If that pushed any below the chart, stack them back up from its bottom edge.
+    let mut lowest = BOTTOM;
+    for label in labels.iter_mut().rev() {
+        label.1 = label.1.min(lowest);
+        lowest = label.1 - GAP;
+    }
+    labels
 }
 
 /// A vertical scale whose ends and grid lines are round numbers.
@@ -225,14 +325,14 @@ fn header(height: f64, title: &str, subtitle: &str) -> String {
 }
 
 /// The horizontal grid lines and their labels.
-fn rows(axis: &Axis, py: impl Fn(f64) -> f64) -> String {
+fn rows(axis: &Axis, right: f64, py: impl Fn(f64) -> f64) -> String {
     (axis.first..=axis.last)
         .map(|tick| {
             let value = f64::from(tick) * axis.step;
             let y = py(value);
             let color = if tick == 0 { ZERO } else { GRID };
             format!(
-                "<line x1=\"{LEFT}\" x2=\"{RIGHT}\" y1=\"{y:.1}\" y2=\"{y:.1}\" stroke=\"{color}\"/><text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\" fill=\"{MUTED}\">{}</text>\n",
+                "<line x1=\"{LEFT}\" x2=\"{right}\" y1=\"{y:.1}\" y2=\"{y:.1}\" stroke=\"{color}\"/><text x=\"{}\" y=\"{:.1}\" text-anchor=\"end\" fill=\"{MUTED}\">{}</text>\n",
                 LEFT - 10.0,
                 y + 4.5,
                 tidy(value)
@@ -241,11 +341,11 @@ fn rows(axis: &Axis, py: impl Fn(f64) -> f64) -> String {
         .collect()
 }
 
-fn axis_names(across: &str, up: &str) -> String {
+fn axis_names(across: &str, up: &str, right: f64) -> String {
     format!(
         "<text transform=\"translate(22 {}) rotate(-90)\" text-anchor=\"middle\" fill=\"{MUTED}\">{up}</text>\n<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" fill=\"{MUTED}\">{across}</text>\n",
         (TOP + BOTTOM) / 2.0,
-        (LEFT + RIGHT) / 2.0,
+        (LEFT + right) / 2.0,
         BOTTOM + 42.0
     )
 }
