@@ -8,7 +8,6 @@
 use std::f64::consts::PI;
 
 use super::panel::solve_linear;
-use crate::geometry::Naca4;
 
 const CHORDWISE: usize = 8;
 const SPANWISE: usize = 24;
@@ -16,7 +15,6 @@ const SPANWISE: usize = 24;
 /// A left-right symmetric wing with straight edges. Lengths in metres, angles in radians.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Planform {
-    pub airfoil: Naca4,
     pub span: f64,
     pub root_chord: f64,
     pub tip_chord: f64,
@@ -89,9 +87,10 @@ struct Cell {
 }
 
 impl PreparedWing {
-    /// `None` if the equations have no usable solution.
-    pub fn new(planform: Planform) -> Option<Self> {
-        let cells = cells(&planform);
+    /// `camber_slope` says how steeply the airfoil's centre line rises at each fraction
+    /// of the chord. `None` if the equations have no usable solution.
+    pub fn new(planform: Planform, camber_slope: impl Fn(f64) -> f64) -> Option<Self> {
+        let cells = cells(&planform, camber_slope);
         let matrix = cells
             .iter()
             .map(|to| {
@@ -172,7 +171,7 @@ impl PreparedWing {
 }
 
 /// The right half of the wing, front row first, each row from the middle outwards.
-fn cells(wing: &Planform) -> Vec<Cell> {
+fn cells(wing: &Planform, camber_slope: impl Fn(f64) -> f64) -> Vec<Cell> {
     // Strips get narrower towards the tip, where the lift changes fastest.
     // Each is checked halfway in the same uneven spacing, not at its middle. Without
     // that, the wake drag comes out too low.
@@ -184,8 +183,7 @@ fn cells(wing: &Planform) -> Vec<Cell> {
         for j in 0..SPANWISE {
             let (inner, outer) = (place(j as f64), place(j as f64 + 1.0));
             let y = place(j as f64 + 0.5);
-            let tilt =
-                wing.twist * 2.0 * y / wing.span - wing.airfoil.camber_slope(along(0.75)).atan();
+            let tilt = wing.twist * 2.0 * y / wing.span - camber_slope(along(0.75)).atan();
             let (sin, cos) = tilt.sin_cos();
             cells.push(Cell {
                 inner: wing.point(along(0.25), inner),

@@ -91,10 +91,14 @@ cargo run -- run compare.aero
 
 `cargo run` opens a window with two tabs:
 
-- **Airfoil:** compare up to four NACA airfoils. Shows their shape, pressure, lift,
+- **Airfoil:** compare up to four airfoils. Shows their shape, pressure, lift,
   friction drag and lift-to-drag ratio at a chosen Reynolds number.
 - **3D wing:** set the span, chords, sweep, dihedral, twist and speed. Shows the
   weight the wing can hold up, its drag, its neutral point and a 3D view.
+
+Both tabs take a NACA code or an airfoil file: the small text files of coordinates,
+usually ending in `.dat`, that airfoil collections publish. The Selig and Lednicer
+layouts both work. `joukowski.dat` is a sample to try.
 
 The window is a web page served by AeroMorph to your own computer only. Nothing is
 sent over the internet. Close the terminal, or press Ctrl+C in it, to stop.
@@ -145,6 +149,11 @@ The app uses the same panel method and adds two more:
 - **3D wings:** a vortex lattice of 8 by 24 cells on each half of the wing.
   Friction is added strip by strip from the airfoil.
 
+Coordinates in airfoil files are rounded, which would make the pressure jagged. So
+the outline is redrawn as the smoothest curve that stays, on average, within that
+rounding (a Reinsch smoothing spline). Larger bumps are kept and reported, and a
+slightly open back edge is closed.
+
 There are no dependencies beyond the Rust standard library.
 
 ## Accuracy and limits
@@ -162,6 +171,12 @@ tunnels measure about 0.0058. It is less certain at low Reynolds numbers, especi
 below 500,000. The 3D wing solver is tested against slender-wing theory, and is
 within 8% of lifting-line theory for lift and 6% for wake drag.
 
+NACA shapes saved to files and loaded again give the same lift as their codes to
+within 0.002. Drag is usually within 2%, and 6% at worst.
+
+- Shapes with an extremely thin back edge are less accurate: lift is 2 to 3% high on
+  a Joukowski airfoil, which has an exact solution.
+- Angles are measured from the horizontal of the airfoil file.
 - The app withholds drag where the air would lift off the surface, but it does not
   predict stall: real lift is lower there than shown. It also ignores the effect of
   Mach number on friction, and of compressibility on 3D wings.
@@ -169,7 +184,8 @@ within 8% of lifting-line theory for lift and 6% for wake drag.
   angles above 10 degrees give a warning and angles above 20 degrees are rejected.
 - Mixed flow is not supported: the air must be slower than sound everywhere on the
   airfoil, or faster than sound everywhere with shocks attached to the nose.
-- Subsonic shapes are NACA four-digit sections from 5% to 30% thick. Supersonic
+- Subsonic shapes are NACA four-digit sections from 5% to 30% thick, or in the app,
+  files with shapes from 3% to 35% thick. Supersonic
   shapes are symmetric diamonds from 1% to 30% thick, up to Mach 5.
 - AeroLang files are two-dimensional. 3D wings are only in the app.
 

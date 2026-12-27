@@ -12,6 +12,8 @@ use std::time::Duration;
 
 const PAGE: &str = include_str!("page.html");
 const USUAL_PORT: u16 = 7878;
+/// The page refuses larger files itself, with a message.
+const MAX_FILE_BYTES: usize = 300_000;
 
 /// Opens the app and keeps serving it until the program is closed.
 pub fn run(open_window: bool) -> Result<(), String> {
@@ -57,21 +59,28 @@ fn open(address: &str) -> io::Result<()> {
 
 fn answer(mut stream: TcpStream, port: u16) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(&stream);
+    let mut request = String::new();
+    let (mut host, mut length) = (String::new(), 0);
     // Far more than a browser sends, but not unlimited.
-    let mut lines = BufReader::new((&stream).take(16 * 1024)).lines();
-    let request = lines.next().transpose()?.unwrap_or_default();
-    let mut host = String::new();
-    for line in lines {
+    for (i, line) in reader.by_ref().take(16 * 1024).lines().enumerate() {
         let line = line?;
-        if line.is_empty() {
+        if i == 0 {
+            request = line;
+        } else if line.is_empty() {
             break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("host")
-        {
-            host = value.trim().to_string();
+        } else if let Some((name, value)) = line.split_once(':') {
+            match name.to_ascii_lowercase().as_str() {
+                "host" => host = value.trim().to_string(),
+                "content-length" => length = value.trim().parse().unwrap_or(0),
+                _ => {}
+            }
         }
     }
+    // An airfoil file, if one is being used.
+    let mut file = vec![0; length.min(MAX_FILE_BYTES)];
+    reader.read_exact(&mut file)?;
+    let file = String::from_utf8_lossy(&file);
 
     // Checking the host keeps other websites from reaching the app through a
     // made-up name that points at this computer.
@@ -79,12 +88,12 @@ fn answer(mut stream: TcpStream, port: u16) -> io::Result<()> {
     let mut words = request.split_whitespace();
     let (status, kind, body) = match (words.next(), words.next()) {
         _ if !is_local => ("403 Forbidden", "text/plain", "forbidden".to_string()),
-        (Some("GET"), Some(target)) => {
+        (Some("GET" | "POST"), Some(target)) => {
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             match path {
                 "/" => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
-                "/api/airfoil" => reply(api::airfoil(query)),
-                "/api/wing" => reply(api::wing(query)),
+                "/api/airfoil" => reply(api::airfoil(query, &file)),
+                "/api/wing" => reply(api::wing(query, &file)),
                 _ => ("404 Not Found", "text/plain", "not found".to_string()),
             }
         }

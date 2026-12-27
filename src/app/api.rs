@@ -1,8 +1,9 @@
 //! The questions the page can ask, answered as JSON.
 
-use crate::geometry::Naca4;
+use crate::airfoil_file::FileAirfoil;
+use crate::geometry::{Naca4, Point};
 use crate::solver::friction::{self, Friction};
-use crate::solver::panel;
+use crate::solver::panel::{self, PANELS_PER_SIDE};
 use crate::solver::wing3d::{Planform, PreparedWing, WingSolution};
 
 /// Air at sea level on a standard day.
@@ -11,6 +12,47 @@ const VISCOSITY: f64 = 1.461e-5; // m2/s, kinematic
 const GRAVITY: f64 = 9.807; // m/s2
 
 const REYNOLDS: std::ops::RangeInclusive<f64> = 1e5..=3e7;
+
+/// An airfoil the page asked about.
+enum Shape {
+    Naca(Naca4),
+    File(FileAirfoil),
+}
+
+impl Shape {
+    fn outline(&self, per_side: usize) -> Vec<Point> {
+        match self {
+            Self::Naca(shape) => shape.outline(per_side),
+            Self::File(shape) => shape.outline(per_side),
+        }
+    }
+
+    fn camber_slope(&self, x: f64) -> f64 {
+        match self {
+            Self::Naca(shape) => shape.camber_slope(x),
+            Self::File(shape) => shape.camber_slope(x),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Naca(shape) => shape.to_string(),
+            Self::File(shape) => shape.name.clone(),
+        }
+    }
+
+    /// Anything the user should know about how a file was read.
+    fn note(&self) -> Option<String> {
+        match self {
+            Self::File(shape) if !shape.notes.is_empty() => Some(shape.notes.join(" ")),
+            _ => None,
+        }
+    }
+
+    fn prepare(&self) -> Result<panel::Wing, String> {
+        panel::Wing::new(&self.outline(PANELS_PER_SIDE)).map_err(|e| e.to_string())
+    }
+}
 
 struct Query<'a>(&'a str);
 
@@ -37,8 +79,13 @@ impl Query<'_> {
         }
     }
 
-    fn shape(&self) -> Result<Naca4, String> {
-        Naca4::from_code(self.text("code")?)
+    /// The shape in `file`, the text of an airfoil file, or the NACA code if it is empty.
+    fn shape(&self, file: &str) -> Result<Shape, String> {
+        if file.is_empty() {
+            Naca4::from_code(self.text("code")?).map(Shape::Naca)
+        } else {
+            FileAirfoil::parse(file).map(Shape::File)
+        }
     }
 
     fn alpha(&self) -> Result<f64, String> {
@@ -65,18 +112,18 @@ fn polar(entry: impl Fn(f64) -> String + Sync) -> String {
     list(parts.into_iter())
 }
 
-pub fn airfoil(query: &str) -> Result<String, String> {
+pub fn airfoil(query: &str, file: &str) -> Result<String, String> {
     let query = Query(query);
-    let shape = query.shape()?;
+    let shape = query.shape(file)?;
     let reynolds = query.number("re", "Reynolds number", *REYNOLDS.start(), *REYNOLDS.end())?;
     let mach = query.number("mach", "Mach", 0.0, 0.6)?;
     let alpha = query.alpha()?;
-    let wing = panel::prepare(&shape).map_err(|e| e.to_string())?;
+    let wing = shape.prepare()?;
 
     // Lift, drag and, where something is missing, why.
     let solve = |degrees: f64| {
         let alpha = degrees.to_radians();
-        let friction = friction::analyze(&shape, &wing, alpha, reynolds);
+        let friction = friction::analyze(&wing, alpha, reynolds);
         let solution = panel::solve(&wing, mach, alpha);
         let note = match &solution {
             Err(e) => Some(e.to_string()),
@@ -96,7 +143,8 @@ pub fn airfoil(query: &str) -> Result<String, String> {
     let pressure = solution.as_ref().map_or(&[][..], |s| &s.pressure[..]);
     let outline = shape.outline(60);
     Ok(format!(
-        r#"{{"name":"{shape}","outline":{},"pressure":{},"cl":{},"cd":{},"upperTransition":{},"lowerTransition":{},"note":{},"polar":{polar}}}"#,
+        r#"{{"name":"{}","outline":{},"pressure":{},"cl":{},"cd":{},"upperTransition":{},"lowerTransition":{},"note":{},"shapeNote":{},"polar":{polar}}}"#,
+        shape.name(),
         list(outline.iter().map(|p| format!("[{:.5},{:.5}]", p.x, p.y))),
         list(pressure.iter().map(|p| format!("[{:.5},{:.4}]", p.x, p.cp))),
         number(solution.as_ref().map(|s| s.cl)),
@@ -104,6 +152,7 @@ pub fn airfoil(query: &str) -> Result<String, String> {
         number(Some(friction.upper.transition)),
         number(Some(friction.lower.transition)),
         text(note.as_deref()),
+        text(shape.note().as_deref()),
     ))
 }
 
@@ -119,11 +168,10 @@ fn lift_off_note(friction: &Friction) -> String {
     )
 }
 
-pub fn wing(query: &str) -> Result<String, String> {
+pub fn wing(query: &str, file: &str) -> Result<String, String> {
     let query = Query(query);
-    let shape = query.shape()?;
+    let shape = query.shape(file)?;
     let planform = Planform {
-        airfoil: shape,
         span: query.number("span", "Span", 0.2, 100.0)?,
         root_chord: query.number("root", "Root chord", 0.05, 20.0)?,
         tip_chord: query.number("tip", "Tip chord", 0.02, 20.0)?,
@@ -155,14 +203,15 @@ pub fn wing(query: &str) -> Result<String, String> {
         return Err("This wing is too large and fast for the friction estimate. Reduce the speed or the chords.".to_string());
     }
 
-    let section = panel::prepare(&shape).map_err(|e| e.to_string())?;
-    let wing = PreparedWing::new(planform).ok_or("This wing shape could not be solved.")?;
+    let section = shape.prepare()?;
+    let wing = PreparedWing::new(planform, |x| shape.camber_slope(x))
+        .ok_or("This wing shape could not be solved.")?;
     // Friction of each strip, from the airfoil at the angle that gives the same lift.
     let friction_cd = |solution: &WingSolution| -> Option<f64> {
         let mut total = 0.0;
         for strip in &solution.strips {
             let alpha = section.angle_for_lift(strip.cl)?;
-            let friction = friction::analyze(&shape, &section, alpha, reynolds(strip.chord));
+            let friction = friction::analyze(&section, alpha, reynolds(strip.chord));
             total += friction.cd? * strip.chord * (strip.edges[1] - strip.edges[0]);
         }
         Some(2.0 * total / planform.area())
@@ -185,7 +234,8 @@ pub fn wing(query: &str) -> Result<String, String> {
     );
     let newtons = 0.5 * DENSITY * speed * speed * planform.area() * solution.cl;
     Ok(format!(
-        r#"{{"name":"{shape}","outline":{},"area":{:.4},"aspectRatio":{:.3},"meanChord":{:.4},"neutralPoint":{:.4},"reynolds":{:.0},"cl":{:.5},"inducedCd":{:.6},"frictionCd":{},"newtons":{newtons:.3},"kilograms":{:.3},"note":{},"strips":{},"polar":{polar}}}"#,
+        r#"{{"name":"{}","outline":{},"area":{:.4},"aspectRatio":{:.3},"meanChord":{:.4},"neutralPoint":{:.4},"reynolds":{:.0},"cl":{:.5},"inducedCd":{:.6},"frictionCd":{},"newtons":{newtons:.3},"kilograms":{:.3},"note":{},"shapeNote":{},"strips":{},"polar":{polar}}}"#,
+        shape.name(),
         list(
             shape
                 .outline(16)
@@ -202,6 +252,7 @@ pub fn wing(query: &str) -> Result<String, String> {
         number(friction),
         newtons / GRAVITY,
         text(note),
+        text(shape.note().as_deref()),
         list(solution.strips.iter().map(|s| format!(
             "[{:.5},{:.5},{:.5},{:.5}]",
             s.edges[0], s.edges[1], s.chord, s.cl
@@ -219,7 +270,7 @@ fn number(value: Option<f64>) -> String {
         .map_or("null".to_string(), |v| format!("{v:.6}"))
 }
 
-/// Only for our own messages, which contain nothing that needs escaping.
+/// Only for our own messages and cleaned names, which contain nothing that needs escaping.
 fn text(value: Option<&str>) -> String {
     value.map_or("null".to_string(), |v| format!("\"{v}\""))
 }
@@ -240,14 +291,14 @@ mod tests {
 
     #[test]
     fn airfoil_answers_with_lift_and_drag() {
-        let json = airfoil("code=0012&re=6000000&mach=0&alpha=0").expect("should work");
+        let json = airfoil("code=0012&re=6000000&mach=0&alpha=0", "").expect("should work");
         assert!(field(&json, "cl").abs() < 1e-6);
         assert!((0.0052..0.0065).contains(&field(&json, "cd")));
     }
 
     #[test]
     fn wing_lift_in_newtons_matches_its_coefficient() {
-        let json = wing(WING).expect("should work");
+        let json = wing(WING, "").expect("should work");
         assert!((field(&json, "area") - 12.5).abs() < 1e-9);
         let expected = 0.5 * DENSITY * 2500.0 * 12.5 * field(&json, "cl");
         assert!((field(&json, "newtons") / expected - 1.0).abs() < 1e-4);
@@ -265,12 +316,12 @@ mod tests {
             ("code=0012&re=1e6&mach=x&alpha=0", "Mach must be a number"),
             ("code=0012&re=1e6&mach=0", "alpha is missing"),
         ] {
-            let error = airfoil(query).expect_err("should be refused");
+            let error = airfoil(query, "").expect_err("should be refused");
             assert!(error.contains(message), "{error}");
         }
-        let slow = wing(&WING.replace("speed=50", "speed=1")).expect_err("too slow");
+        let slow = wing(&WING.replace("speed=50", "speed=1"), "").expect_err("too slow");
         assert!(slow.contains("too small or slow"));
-        let stubby = wing(&WING.replace("span=10", "span=1")).expect_err("too stubby");
+        let stubby = wing(&WING.replace("span=10", "span=1"), "").expect_err("too stubby");
         assert!(stubby.contains("wider front to back"));
     }
 }

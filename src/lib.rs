@@ -6,10 +6,12 @@
 //!
 //! `app` is a window on the same solvers, for exploring without writing files.
 
+pub mod airfoil_file;
 pub mod app;
 pub mod geometry;
 pub mod ir;
 pub mod plot;
 pub mod sema;
 pub mod solver;
+mod spline;
 pub mod syntax;

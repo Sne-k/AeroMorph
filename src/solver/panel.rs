@@ -12,16 +12,11 @@ use super::{PressurePoint, Solution, SolveError};
 use crate::geometry::{Naca4, Point};
 
 /// Panels on each of the upper and lower surfaces.
-const PANELS_PER_SIDE: usize = 100;
+pub const PANELS_PER_SIDE: usize = 100;
 
 /// Prepares a NACA shape. This is the slow part, and it is the same at any speed or angle.
 pub fn prepare(shape: &Naca4) -> Result<Wing, SolveError> {
-    Wing::new(&outline(shape))
-}
-
-/// The outline that [`prepare`] uses.
-pub(super) fn outline(shape: &Naca4) -> Vec<Point> {
-    shape.outline(PANELS_PER_SIDE)
+    Wing::new(&shape.outline(PANELS_PER_SIDE))
 }
 
 /// Solves the flow around a prepared wing, including the effect of air compressing
@@ -62,6 +57,7 @@ fn critical_cp(mach: f64) -> f64 {
 /// then a weighted sum of the two answers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wing {
+    outline: Vec<Point>,
     panels: Vec<PanelFlow>,
     /// Total circulation in level air, and in air from below.
     circulation: [f64; 2],
@@ -132,9 +128,14 @@ impl Wing {
                 .sum()
         });
         Ok(Self {
+            outline: outline.to_vec(),
             panels: flows,
             circulation,
         })
+    }
+
+    pub(super) fn outline(&self) -> &[Point] {
+        &self.outline
     }
 
     /// The air speed at the middle of each panel, positive in outline order.

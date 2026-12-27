@@ -9,7 +9,7 @@
 //! nothing can be said once the turbulent layer lifts off well before the back.
 
 use super::panel::Wing;
-use crate::geometry::{Naca4, Point};
+use crate::geometry::Point;
 
 /// The outer flow stops dead at the very back, which the real one does not,
 /// so the layer is followed only this far along the chord.
@@ -53,11 +53,9 @@ pub struct Station {
     pub speed: f64,
 }
 
-/// `wing` must be prepared from `shape`.
-pub fn analyze(shape: &Naca4, wing: &Wing, alpha: f64, reynolds: f64) -> Friction {
-    let outline = super::panel::outline(shape);
+pub fn analyze(wing: &Wing, alpha: f64, reynolds: f64) -> Friction {
     let speeds = wing.surface_speeds(alpha);
-    let (upper, lower) = stations(&outline, &speeds);
+    let (upper, lower) = stations(wing.outline(), &speeds);
     let (upper, lower) = (follow(&upper, reynolds), follow(&lower, reynolds));
     let lifts_off = |side: &Side| side.separation.is_some_and(|x| x < HARMLESS_SEPARATION_X);
     Friction {

@@ -7,7 +7,7 @@ use aeromorph::solver::panel::prepare;
 fn run(code: &str, degrees: f64, reynolds: f64) -> Friction {
     let shape = Naca4::from_code(code).expect("valid code");
     let wing = prepare(&shape).expect("should solve");
-    analyze(&shape, &wing, degrees.to_radians(), reynolds)
+    analyze(&wing, degrees.to_radians(), reynolds)
 }
 
 fn cd(code: &str, degrees: f64, reynolds: f64) -> f64 {
@@ -71,7 +71,7 @@ fn whole_input_range_is_safe() {
         for reynolds in [1e5, 1e6, 3e7] {
             for degrees in -20..=20 {
                 let alpha = f64::from(degrees).to_radians();
-                if let Some(cd) = analyze(&shape, &wing, alpha, reynolds).cd {
+                if let Some(cd) = analyze(&wing, alpha, reynolds).cd {
                     assert!(
                         (0.001..0.2).contains(&cd),
                         "{code} {degrees} {reynolds}: {cd}"

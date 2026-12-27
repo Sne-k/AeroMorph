@@ -5,10 +5,14 @@ use std::f64::consts::PI;
 use aeromorph::geometry::Naca4;
 use aeromorph::solver::wing3d::{Planform, PreparedWing, WingSolution};
 
+fn prepare(planform: Planform, code: &str) -> PreparedWing {
+    let airfoil = Naca4::from_code(code).expect("valid code");
+    PreparedWing::new(planform, |x| airfoil.camber_slope(x)).expect("should solve")
+}
+
 /// A straight wing with a chord of 1 metre at the middle.
 fn planform(aspect_ratio: f64, taper: f64) -> Planform {
     Planform {
-        airfoil: Naca4::from_code("0012").expect("valid code"),
         span: aspect_ratio * 0.5 * (1.0 + taper),
         root_chord: 1.0,
         tip_chord: taper,
@@ -19,9 +23,7 @@ fn planform(aspect_ratio: f64, taper: f64) -> Planform {
 }
 
 fn solve(planform: Planform, degrees: f64) -> WingSolution {
-    PreparedWing::new(planform)
-        .expect("should solve")
-        .solve(degrees.to_radians())
+    prepare(planform, "0012").solve(degrees.to_radians())
 }
 
 fn lift_slope(planform: Planform) -> f64 {
@@ -80,7 +82,7 @@ fn no_flat_wing_beats_the_ideal() {
 
 #[test]
 fn neutral_point_is_near_a_quarter_of_the_chord() {
-    let wing = PreparedWing::new(planform(20.0, 1.0)).expect("should solve");
+    let wing = prepare(planform(20.0, 1.0), "0012");
     assert_within(wing.neutral_point(), 0.25, 0.03);
 }
 
@@ -89,13 +91,8 @@ fn shape_changes_have_the_right_effect() {
     let plain = planform(8.0, 1.0);
     let lift = |wing| solve(wing, 4.0).cl;
     assert_eq!(solve(plain, 0.0).cl, 0.0);
-    let curved = Naca4::from_code("2412").expect("valid code");
-    assert!(
-        lift(Planform {
-            airfoil: curved,
-            ..plain
-        }) > lift(plain)
-    );
+    let curved = prepare(plain, "2412").solve(4f64.to_radians()).cl;
+    assert!(curved > lift(plain));
     assert!(
         lift(Planform {
             twist: -0.05,
