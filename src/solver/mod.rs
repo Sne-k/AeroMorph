@@ -1,7 +1,9 @@
 //! Runs a case with the method that suits its speed.
 
+pub mod friction;
 pub mod panel;
 pub mod shock;
+pub mod wing3d;
 
 use std::fmt;
 

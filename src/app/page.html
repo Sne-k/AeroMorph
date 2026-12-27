@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AeroMorph</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M2 18C6 8 16 10 30 18 18 20 8 22 2 18z' fill='%23257de0'/></svg>">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f4f5f6; --surface: #ffffff; --ink: #191919; --muted: #5f6368;
+  --line: #dcdfe2; --grid: #e8eaec; --zero: #a8a8a8; --accent: #1f6fcb; --warn-bg: #fff4dc; --warn-ink: #6b4a00;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111214; --surface: #191919; --ink: #efefef; --muted: #a3a6aa;
+    --line: #34373b; --grid: #2a2c2f; --zero: #6b6b6b; --accent: #6db1f7; --warn-bg: #3a2e10; --warn-ink: #f7dc9c;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 24px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--line); }
+h1 { font-size: 16px; margin: 0; }
+[role=tablist] { display: flex; }
+[role=tab] { font: inherit; color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; padding: 13px 14px 11px; cursor: pointer; }
+[role=tab][aria-selected=true] { color: var(--ink); border-color: var(--accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; padding: 16px; max-width: 1500px; }
+main[hidden] { display: none; }
+@media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); } }
+form, .card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+form { padding: 14px; align-self: start; }
+fieldset { border: 0; padding: 0; margin: 0 0 16px; }
+legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+input { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--line); border-radius: 4px; padding: 4px 7px; }
+label.row input { width: 92px; text-align: right; }
+input[type=range] { width: 100%; padding: 0; accent-color: var(--accent); }
+.foil { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.foil input { flex: 1; min-width: 0; }
+.dot { width: 11px; height: 11px; border-radius: 50%; flex: none; }
+button.small { font: inherit; background: none; color: var(--accent); border: 1px solid var(--line); border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+button.small:disabled { color: var(--muted); cursor: default; }
+.hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+.results { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); align-content: start; }
+.wide { grid-column: 1 / -1; }
+.card { padding: 12px 14px; min-width: 0; }
+.card h2 { font-size: 14px; margin: 0 0 6px; }
+.message { grid-column: 1 / -1; background: var(--warn-bg); color: var(--warn-ink); border-radius: 6px; padding: 9px 14px; margin: 0; }
+.message:empty { display: none; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+th { color: var(--muted); font-weight: 500; }
+td .dot { display: inline-block; margin-right: 7px; }
+.numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px 18px; margin: 0; }
+.numbers dt { color: var(--muted); font-size: 12.5px; }
+.numbers dd { margin: 0; font-size: 19px; font-weight: 600; }
+.numbers small { font-size: 12.5px; font-weight: 400; color: var(--muted); }
+svg { display: block; width: 100%; height: auto; }
+svg text { fill: var(--muted); font-size: 12px; }
+canvas { display: block; width: 100%; height: 340px; cursor: grab; touch-action: none; }
+.scale { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; }
+.scale i { width: 150px; height: 9px; border-radius: 2px; }
+#tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 5px 9px; border-radius: 4px; font-size: 12.5px; white-space: pre; z-index: 5; }
+details { grid-column: 1 / -1; color: var(--muted); }
+details p { margin: 6px 0; max-width: 75ch; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AeroMorph</h1>
+  <div role="tablist" aria-label="Analysis">
+    <button role="tab" id="tab-foil" aria-controls="foil" aria-selected="true">Airfoil</button>
+    <button role="tab" id="tab-wing" aria-controls="wing" aria-selected="false" tabindex="-1">3D wing</button>
+  </div>
+</header>
+
+<main id="foil" role="tabpanel" aria-labelledby="tab-foil">
+  <form>
+    <fieldset>
+      <legend>Airfoils (NACA codes)</legend>
+      <div id="foils"></div>
+      <button type="button" class="small" id="add">Add airfoil</button>
+      <p class="hint">First digit: how curved. Second: where. Last two: thickness in %.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Air</legend>
+      <label class="row">Reynolds number <input name="re" inputmode="numeric" value="1000000"></label>
+      <label class="row">Mach <input name="mach" type="number" min="0" max="0.6" step="0.05" value="0"></label>
+      <p class="hint">Reynolds number: about 70,000 × speed (m/s) × chord (m).</p>
+    </fieldset>
+    <fieldset>
+      <legend>Angle of attack</legend>
+      <label class="row">Degrees <input name="alpha" type="number" min="-20" max="20" step="0.5" value="4"></label>
+      <input type="range" min="-5" max="16" step="0.5" value="4" aria-label="Angle of attack">
+    </fieldset>
+  </form>
+  <div class="results">
+    <p class="message" role="status"></p>
+    <section class="card wide"><h2>Shape</h2><div data-chart="shape"></div></section>
+    <section class="card wide"><h2 data-title="table"></h2><div class="scroll"><table></table></div></section>
+    <section class="card"><h2 data-title="cp"></h2><div data-chart="cp"></div></section>
+    <section class="card"><h2>Lift against angle</h2><div data-chart="lift"></div></section>
+    <section class="card"><h2>Lift against drag</h2><div data-chart="polar"></div></section>
+    <section class="card"><h2>Lift-to-drag ratio against angle</h2><div data-chart="ratio"></div></section>
+    <details><summary>How far to trust this</summary>
+      <p>Lift comes from a panel method and ignores friction, so it is slightly high and keeps rising where a real wing stalls. Drag is an estimate of skin friction. It is good to roughly 10% at high Reynolds numbers and tends to read too high below about 1,000,000. Below 500,000 real airfoils can behave quite differently.</p>
+      <p>Drag lines stop where the air would lift off the surface, which is a sign that stall is near.</p></details>
+  </div>
+</main>
+
+<main id="wing" role="tabpanel" aria-labelledby="tab-wing" hidden>
+  <form>
+    <fieldset>
+      <legend>Wing</legend>
+      <label class="row">Airfoil (NACA) <input name="code" value="2412" maxlength="4" inputmode="numeric"></label>
+      <label class="row">Span (m) <input name="span" type="number" min="0.2" max="100" step="0.5" value="10"></label>
+      <label class="row">Root chord (m) <input name="root" type="number" min="0.05" max="20" step="0.1" value="1.5"></label>
+      <label class="row">Tip chord (m) <input name="tip" type="number" min="0.02" max="20" step="0.1" value="1"></label>
+      <label class="row">Sweep (°) <input name="sweep" type="number" min="-45" max="60" step="1" value="3"></label>
+      <label class="row">Dihedral (°) <input name="dihedral" type="number" min="-20" max="30" step="1" value="4"></label>
+      <label class="row">Tip twist (°) <input name="twist" type="number" min="-15" max="15" step="0.5" value="-2"></label>
+      <p class="hint">Chord is front to back. Sweep is of the front edge. Dihedral tilts the tips up. Negative twist points the tips down.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Flight</legend>
+      <label class="row">Speed (m/s) <input name="speed" type="number" min="1" max="100" step="1" value="50"></label>
+      <label class="row">Angle (°) <input name="alpha" type="number" min="-20" max="20" step="0.5" value="4"></label>
+      <input type="range" min="-5" max="16" step="0.5" value="4" aria-label="Angle of attack">
+      <p class="hint">Air at sea level.</p>
+    </fieldset>
+  </form>
+  <div class="results">
+    <p class="message" role="status"></p>
+    <section class="card wide"><h2>Results</h2><dl class="numbers"></dl></section>
+    <section class="card wide"><h2>Wing, coloured by local lift coefficient</h2>
+      <canvas aria-label="3D view of the wing. Drag to turn it."></canvas>
+      <div class="scale"><span id="low"></span><i></i><span id="high"></span><span>Drag to turn</span></div></section>
+    <section class="card"><h2>Lift along the right half of the wing</h2><div data-chart="span"></div></section>
+    <section class="card"><h2>Lift against angle</h2><div data-chart="lift"></div></section>
+    <section class="card"><h2>Lift against total drag</h2><div data-chart="polar"></div></section>
+    <section class="card"><h2>Lift-to-drag ratio against angle</h2><div data-chart="ratio"></div></section>
+    <details><summary>How far to trust this</summary>
+      <p>Lift and wake drag come from a vortex lattice method, which treats the wing as a thin sheet. Friction is estimated strip by strip from the airfoil. It is the wing alone: a fuselage, tail and gaps would add drag. Stall is not modelled, so drag lines stop where part of the wing is close to it.</p>
+      <p>The neutral point is measured back from the front of the wing at its middle. For the wing on its own to be stable, the centre of gravity must be ahead of it.</p></details>
+  </div>
+</main>
+<div id="tip" hidden></div>
+
+<script>
+"use strict";
+const $ = (s, root = document) => root.querySelector(s);
+const COLORS = ["var(--s1)", "var(--s2)", "var(--s3)", "var(--s4)"];
+const fixed = (v, n) => v == null ? "–" : (Math.abs(v) < 0.5 * 10 ** -n ? 0 : v).toFixed(n);
+const tidy = v => String(+v.toPrecision(6));
+
+// ---- charts
+const tip = $("#tip");
+function showTip(event, text) {
+  tip.textContent = text; tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  tip.style.left = Math.min(event.clientX + 14, innerWidth - box.width - 6) + "px";
+  tip.style.top = Math.max(event.clientY - box.height - 10, 6) + "px";
+}
+function ticks(low, high, most) {
+  let scale = 10 ** Math.floor(Math.log10((high - low) / most)), step = scale;
+  for (const m of [1, 2, 5, 10]) { step = m * scale; if ((high - low) / step <= most) break; }
+  return { step, first: Math.floor(low / step + 1e-9), last: Math.ceil(high / step - 1e-9) };
+}
+// series: [{name, color, points: [[x, y|null]...]}]. A null y leaves a gap.
+function chart(holder, { series, x, y, flip, digits = [1, 3], zero, mark }) {
+  const W = 480, H = 300, L = 54, R = 12, T = 10, B = 42;
+  const all = series.flatMap(s => s.points.filter(p => p[0] != null && p[1] != null));
+  if (!all.length) { holder.innerHTML = '<p class="hint">Nothing to show for these settings.</p>'; return; }
+  const range = i => {
+    let v = all.map(p => p[i]), lo = Math.min(...v), hi = Math.max(...v);
+    if (zero && zero[i]) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+    return ticks(lo, hi, i ? 6 : 7);
+  };
+  const ax = range(0), ay = range(1);
+  const px = v => L + (v / ax.step - ax.first) / (ax.last - ax.first) * (W - L - R);
+  const py = v => { const t = (v / ay.step - ay.first) / (ay.last - ay.first); return T + (flip ? t : 1 - t) * (H - T - B); };
+  let out = "";
+  for (let i = ax.first; i <= ax.last; i++) {
+    const v = i * ax.step, p = px(v);
+    out += `<line x1="${p}" x2="${p}" y1="${T}" y2="${H - B}" stroke="var(${i ? "--grid" : "--zero"})"/><text x="${p}" y="${H - B + 17}" text-anchor="middle">${tidy(v)}</text>`;
+  }
+  for (let i = ay.first; i <= ay.last; i++) {
+    const v = i * ay.step, p = py(v);
+    out += `<line x1="${L}" x2="${W - R}" y1="${p}" y2="${p}" stroke="var(${i ? "--grid" : "--zero"})"/><text x="${L - 7}" y="${p + 4}" text-anchor="end">${tidy(v)}</text>`;
+  }
+  out += `<text x="${(L + W - R) / 2}" y="${H - 6}" text-anchor="middle">${x}</text><text transform="translate(12 ${(T + H - B) / 2}) rotate(-90)" text-anchor="middle">${y}</text>`;
+  for (const s of series) {
+    let d = "", pen = false;
+    for (const [a, b] of s.points) {
+      if (a == null || b == null) { pen = false; continue; }
+      d += `${pen ? "L" : "M"}${px(a).toFixed(1)} ${py(b).toFixed(1)}`; pen = true;
+    }
+    out += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+    const m = mark && mark(s);
+    if (m && m[0] != null && m[1] != null) out += `<circle cx="${px(m[0])}" cy="${py(m[1])}" r="5" fill="${s.color}" stroke="var(--surface)" stroke-width="2"/>`;
+  }
+  const label = `${holder.closest(".card").querySelector("h2").textContent}: ${series.map(s => s.name).join(", ")}`;
+  holder.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${label}">${out}<circle class="near" r="4" fill="var(--ink)" visibility="hidden"/></svg>`;
+  const svg = holder.firstChild, near = $(".near", svg);
+  svg.onpointermove = e => {
+    const box = svg.getBoundingClientRect(), k = W / box.width;
+    const mx = (e.clientX - box.left) * k, my = (e.clientY - box.top) * k;
+    let best = null;
+    for (const s of series) for (const p of s.points) {
+      if (p[0] == null || p[1] == null) continue;
+      const far = Math.hypot(px(p[0]) - mx, py(p[1]) - my);
+      if (!best || far < best.far) best = { far, s, p };
+    }
+    near.setAttribute("cx", px(best.p[0])); near.setAttribute("cy", py(best.p[1])); near.setAttribute("visibility", "visible");
+    const extra = best.p[2] == null ? "" : `\nAngle: ${tidy(best.p[2])}°`;
+    showTip(e, `${best.s.name}\n${x}: ${fixed(best.p[0], digits[0])}\n${y}: ${fixed(best.p[1], digits[1])}${extra}`);
+  };
+  svg.onpointerleave = () => { tip.hidden = true; near.setAttribute("visibility", "hidden"); };
+}
+
+// ---- asking the solver, showing only the newest answer
+async function ask(path, values) {
+  let response;
+  try { response = await fetch(`/api/${path}?${new URLSearchParams(values)}`); }
+  catch { throw Error("AeroMorph has stopped. Start it again to carry on."); }
+  const answer = await response.json();
+  if (!response.ok) throw Error(answer.error);
+  return answer;
+}
+function live(panel, update) {
+  let latest = 0, timer;
+  const run = async () => {
+    const turn = ++latest, isLatest = () => turn === latest;
+    try { await update(isLatest); }
+    catch (e) { if (isLatest()) { $(".message", panel).textContent = e.message; $(".results", panel).style.opacity = 0.55; } }
+  };
+  const later = () => { clearTimeout(timer); timer = setTimeout(run, 150); };
+  const form = $("form", panel), slider = $("input[type=range]", form), box = form.elements.alpha;
+  form.addEventListener("submit", e => e.preventDefault());
+  form.addEventListener("input", e => {
+    if (e.target === slider) box.value = slider.value;
+    if (e.target === box) slider.value = box.value;
+    later();
+  });
+  return { run, later };
+}
+const done = (panel, notes) => { $(".message", panel).textContent = notes; $(".results", panel).style.opacity = 1; };
+
+// ---- airfoil tab
+const foilPanel = $("#foil");
+let codes = ["0012", "2412"];
+const foils = live(foilPanel, async isLatest => {
+  const f = $("form", foilPanel).elements;
+  const air = { re: f.re.value.replace(/[\s,_]/g, ""), mach: f.mach.value, alpha: f.alpha.value };
+  const answers = await Promise.all(codes.map(code => ask("airfoil", { code: code.trim(), ...air })
+    .catch(e => { throw Error(codes.length > 1 ? `${code || "Empty code"}: ${e.message}` : e.message); })));
+  if (!isLatest()) return;
+  const alpha = +air.alpha;
+  const series = points => answers.map((a, i) => ({ name: a.name, color: COLORS[i], a, points: points(a) }));
+  const put = (name, options) => chart($(`[data-chart=${name}]`, foilPanel), options);
+  $("[data-title=table]", foilPanel).textContent = `At ${tidy(alpha)}°`;
+  $("[data-title=cp]", foilPanel).textContent = `Pressure along the surface at ${tidy(alpha)}°`;
+
+  const all = answers.flatMap(a => a.outline.map(p => p[1])), top = Math.max(...all), low = Math.min(...all);
+  $("[data-chart=shape]", foilPanel).innerHTML = `<svg viewBox="-0.02 ${-top - 0.02} 1.04 ${top - low + 0.04}" style="max-height:200px" role="img" aria-label="Outlines of ${answers.map(a => a.name).join(", ")}">` +
+    answers.map((a, i) => `<path d="M${a.outline.map(p => `${p[0]} ${-p[1]}`).join("L")}" fill="none" stroke="${COLORS[i]}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`).join("") + "</svg>";
+
+  $("table", foilPanel).innerHTML = "<tr><th>Airfoil</th><th>Lift (CL)</th><th>Drag (CD)</th><th>Lift / drag</th><th>Turbulent from, top</th><th>Turbulent from, bottom</th></tr>" +
+    answers.map((a, i) => `<tr><td><span class="dot" style="background:${COLORS[i]}"></span>${a.name}</td><td>${fixed(a.cl, 3)}</td><td>${fixed(a.cd, 4)}</td><td>${fixed(a.cd && a.cl / a.cd, 1)}</td><td>${fixed(a.upperTransition * 100, 0)}%</td><td>${fixed(a.lowerTransition * 100, 0)}%</td></tr>`).join("");
+  put("cp", { series: series(a => a.pressure.map(p => [Math.max(p[0], 0), p[1]])), x: "Position from the front (0 to 1)", y: "Pressure (CP), low at top", flip: true, digits: [2, 2] });
+  put("lift", { series: series(a => a.polar.map(p => [p[0], p[1]])), x: "Angle (°)", y: "Lift (CL)", mark: s => [alpha, s.a.cl] });
+  put("polar", { series: series(a => a.polar.map(p => [p[2], p[1], p[0]])), x: "Drag (CD)", y: "Lift (CL)", digits: [4, 3], zero: [true, false], mark: s => [s.a.cd, s.a.cl] });
+  put("ratio", { series: series(a => a.polar.map(p => [p[0], p[2] && p[1] / p[2]])), x: "Angle (°)", y: "Lift / drag", digits: [1, 1], mark: s => [alpha, s.a.cd && s.a.cl / s.a.cd] });
+  done(foilPanel, answers.filter(a => a.note).map(a => `${a.name}: ${a.note}`).join(" "));
+});
+function drawCodes() {
+  $("#foils").innerHTML = codes.map((_, i) => `<div class="foil"><span class="dot" style="background:${COLORS[i]}"></span><input maxlength="4" inputmode="numeric" aria-label="Airfoil ${i + 1}"><button type="button" class="small" ${codes.length < 2 ? "disabled" : ""} aria-label="Remove airfoil ${i + 1}">✕</button></div>`).join("");
+  document.querySelectorAll(".foil").forEach((row, i) => {
+    const input = $("input", row); input.value = codes[i];
+    input.oninput = () => { codes[i] = input.value; };
+    $("button", row).onclick = () => { codes.splice(i, 1); drawCodes(); foils.later(); };
+  });
+  $("#add").disabled = codes.length >= COLORS.length;
+}
+$("#add").onclick = () => { codes.push(["4412", "0015", "2412", "0012"].find(c => !codes.includes(c)) || "4415"); drawCodes(); foils.later(); };
+
+// ---- wing tab
+const wingPanel = $("#wing"), canvas = $("canvas");
+let wing = null, turn = 0.5, tilt = -0.5;
+const wings = live(wingPanel, async isLatest => {
+  const input = Object.fromEntries(new FormData($("form", wingPanel)));
+  const a = await ask("wing", { ...input, code: input.code.trim() });
+  if (!isLatest()) return;
+  const alpha = +input.alpha, cd = a.frictionCd == null ? null : a.frictionCd + a.inducedCd;
+  wing = { ...a, input }; drawWing();
+  $(".numbers", wingPanel).innerHTML = [
+    ["Lift", `${fixed(a.kilograms, a.kilograms < 10 ? 2 : 0)} <small>kg held up</small>`],
+    ["Lift coefficient (CL)", fixed(a.cl, 3)],
+    ["Total drag (CD)", fixed(cd, 4)],
+    ["Lift / drag", fixed(cd && a.cl / cd, 1)],
+    ["Friction part", fixed(a.frictionCd, 4)],
+    ["Wake part", fixed(a.inducedCd, 4)],
+    ["Wing area", `${fixed(a.area, 2)} <small>m²</small>`],
+    ["Aspect ratio", fixed(a.aspectRatio, 2)],
+    ["Neutral point", `${fixed(a.neutralPoint, 3)} <small>m back</small>`],
+    ["Reynolds number", Math.round(a.reynolds / 1000).toLocaleString("en") + ",000"],
+  ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+  const one = (points, extra) => ({ series: [{ name: `${a.name} wing`, color: COLORS[0], points }], ...extra });
+  const put = (name, options) => chart($(`[data-chart=${name}]`, wingPanel), options);
+  put("span", one(a.strips.map(s => [(s[0] + s[1]) / 2, s[3]]), { x: "Distance from the middle (m)", y: "Local lift (CL)", digits: [2, 3], zero: [true, true] }));
+  put("lift", one(a.polar.map(p => [p[0], p[1]]), { x: "Angle (°)", y: "Lift (CL)", mark: () => [alpha, a.cl] }));
+  put("polar", one(a.polar.map(p => [p[2], p[1], p[0]]), { x: "Drag (CD)", y: "Lift (CL)", digits: [4, 3], zero: [true, false], mark: () => [cd, a.cl] }));
+  put("ratio", one(a.polar.map(p => [p[0], p[2] && p[1] / p[2]]), { x: "Angle (°)", y: "Lift / drag", digits: [1, 1], mark: () => [alpha, cd && a.cl / cd] }));
+  done(wingPanel, a.note || "");
+});
+
+const dark = matchMedia("(prefers-color-scheme: dark)");
+// One hue, from faint to strong.
+const ramp = t => { const [a, b] = dark.matches ? [[38, 58, 84], [130, 190, 250]] : [[205, 225, 247], [16, 75, 150]]; return a.map((v, i) => v + (b[i] - v) * t); };
+function drawWing() {
+  if (!wing || wingPanel.hidden) return;
+  const k = devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * k; canvas.height = H * k;
+  const g = canvas.getContext("2d"); g.scale(k, k);
+  const v = Object.fromEntries(Object.entries(wing.input).map(([n, t]) => [n, +t])), rad = Math.PI / 180;
+  const section = y => {
+    const part = 2 * y / v.span, c = v.root + (v.tip - v.root) * part, turnBy = -(v.alpha + v.twist * part) * rad;
+    const x0 = y * Math.tan(v.sweep * rad), z0 = y * Math.tan(v.dihedral * rad);
+    return wing.outline.map(([a, b]) => [x0 + c * (a * Math.cos(turnBy) - b * Math.sin(turnBy)), y, z0 + c * (a * Math.sin(turnBy) + b * Math.cos(turnBy))]);
+  };
+  const lifts = wing.strips.map(s => s[3]), lo = Math.min(...lifts), hi = Math.max(...lifts);
+  const faces = [];
+  for (const [from, to, , cl] of wing.strips) for (const side of [1, -1]) {
+    const flip = p => [p[0], side * p[1], p[2]], a = section(from).map(flip), b = section(to).map(flip);
+    for (let i = 0; i + 1 < a.length; i++) faces.push({ at: [a[i], a[i + 1], b[i + 1], b[i]], side, t: hi - lo < 1e-6 ? 0.5 : (cl - lo) / (hi - lo) });
+    if (to > v.span / 2 - 1e-4) faces.push({ at: b, side, t: hi - lo < 1e-6 ? 0.5 : (cl - lo) / (hi - lo), cap: true });
+  }
+  const tan = Math.tan(v.sweep * rad) * v.span / 2;
+  const centre = [(Math.min(0, tan) + Math.max(v.root, tan + v.tip)) / 2, 0, v.span / 4 * Math.tan(v.dihedral * rad)];
+  const [ct, st, cu, su] = [Math.cos(turn), Math.sin(turn), Math.cos(tilt), Math.sin(tilt)];
+  const view = p => { const x = p[0] - centre[0], y = p[1], z = p[2] - centre[2], a = x * ct + y * st, b = -x * st + y * ct; return [b, z * cu - a * su, a * cu + z * su]; };
+  const size = Math.max(v.span, 1.4 * (centre[0] * 2)), zoom = Math.min(W / size * 0.94, H / size * 2.1);
+  const place = p => [W / 2 + p[0] * zoom, H / 2 - p[1] * zoom];
+  for (const f of faces) {
+    f.seen = f.at.map(view); f.depth = f.seen.reduce((s, p) => s + p[2], 0) / f.seen.length;
+    const [a, b, c] = f.at, u = b.map((q, i) => q - a[i]), w = (f.cap ? f.at[f.at.length >> 2] : f.at[3]).map((q, i) => q - a[i]);
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]], len = Math.hypot(...n) || 1;
+    f.light = 0.86 + 0.14 * Math.abs(n[2] / len);
+  }
+  faces.sort((a, b) => b.depth - a.depth);
+  for (const f of faces) {
+    const color = `rgb(${ramp(f.t).map(c => Math.round(c * f.light))})`;
+    g.beginPath(); f.seen.forEach((p, i) => g[i ? "lineTo" : "moveTo"](...place(p))); g.closePath();
+    g.fillStyle = g.strokeStyle = color; g.lineWidth = 0.8; g.fill(); g.stroke();
+  }
+  $("#low").textContent = fixed(lo, 2); $("#high").textContent = fixed(hi, 2);
+  $(".scale i").style.background = `linear-gradient(90deg, rgb(${ramp(0)}), rgb(${ramp(1)}))`;
+}
+canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); canvas.style.cursor = "grabbing"; };
+canvas.onpointerup = canvas.onpointercancel = () => { canvas.style.cursor = ""; };
+canvas.onpointermove = e => {
+  if (!canvas.hasPointerCapture(e.pointerId)) return;
+  turn -= e.movementX * 0.008; tilt = Math.max(-1.5, Math.min(1.5, tilt - e.movementY * 0.008)); drawWing();
+};
+addEventListener("resize", drawWing); dark.addEventListener("change", drawWing);
+
+// ---- tabs
+const tabs = [...document.querySelectorAll("[role=tab]")];
+function select(tab) {
+  for (const t of tabs) {
+    const on = t === tab;
+    t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
+    $("#" + t.getAttribute("aria-controls")).hidden = !on;
+  }
+  drawWing();
+}
+tabs.forEach((t, i) => {
+  t.onclick = () => select(t);
+  t.onkeydown = e => { if (e.key.startsWith("Arrow")) { const n = tabs[(i + 1) % tabs.length]; n.focus(); select(n); } };
+});
+drawCodes(); foils.run(); wings.run();
+</script>
+</body>
+</html>

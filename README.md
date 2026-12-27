@@ -4,6 +4,9 @@ A compiler that understands aerodynamics. You describe a wing shape and the air
 flowing past it in a small language called AeroLang. AeroMorph checks that the
 request makes physical sense, then calculates the lift and plots the pressure.
 
+It also has an app, in the spirit of [XFLR5](https://www.xflr5.tech), for comparing
+airfoils and designing 3D wings without writing any code.
+
 ```text
 let foil = naca("0012")
 solve foil at { mach: 0.1, alpha: 5deg }
@@ -74,6 +77,7 @@ You need a recent version of [Rust](https://rustup.rs). Then:
 ```sh
 git clone https://github.com/Sne-k/AeroMorph.git
 cd AeroMorph
+cargo run                          # opens the app
 cargo run -- run demo.aero
 cargo run -- run supersonic.aero
 cargo run -- run sweep.aero
@@ -82,6 +86,18 @@ cargo run -- run compare.aero
 
 `cargo run -- parse demo.aero` shows how AeroMorph understands a file, and
 `cargo test` runs the tests.
+
+## The app
+
+`cargo run` opens a window with two tabs:
+
+- **Airfoil:** compare up to four NACA airfoils. Shows their shape, pressure, lift,
+  friction drag and lift-to-drag ratio at a chosen Reynolds number.
+- **3D wing:** set the span, chords, sweep, dihedral, twist and speed. Shows the
+  weight the wing can hold up, its drag, its neutral point and a 3D view.
+
+The window is a web page served by AeroMorph to your own computer only. Nothing is
+sent over the internet. Close the terminal, or press Ctrl+C in it, to stop.
 
 ## The language
 
@@ -121,6 +137,14 @@ above, that took about 25 ms instead of 370 ms on the author's computer, roughly
 cargo run --release -- time sweep.aero
 ```
 
+The app uses the same panel method and adds two more:
+
+- **Friction drag:** the thin layer of slowed air is followed along the surface with
+  Thwaites' method, Michel's transition rule and Head's method, and the
+  Squire-Young formula turns the result into drag.
+- **3D wings:** a vortex lattice of 8 by 24 cells on each half of the wing.
+  Friction is added strip by strip from the airfoil.
+
 There are no dependencies beyond the Rust standard library.
 
 ## Accuracy and limits
@@ -132,13 +156,22 @@ on average and by 0.06 at worst, at the nose.
 The supersonic solver is tested against the shock and expansion tables in NACA
 Report 1135, and against linear theory for thin wings at small angles.
 
-- Friction is ignored, so there is no friction drag and no stall. Below Mach 1,
+The friction estimate matches the exact flat-plate solution to within 1.5%, and gives
+a drag of 0.0060 for a NACA 0012 at a Reynolds number of six million, where wind
+tunnels measure about 0.0058. It is less certain at low Reynolds numbers, especially
+below 500,000. The 3D wing solver is tested against slender-wing theory, and is
+within 8% of lifting-line theory for lift and 6% for wake drag.
+
+- The app withholds drag where the air would lift off the surface, but it does not
+  predict stall: real lift is lower there than shown. It also ignores the effect of
+  Mach number on friction, and of compressibility on 3D wings.
+- In AeroLang files, friction is ignored, so there is no friction drag and no stall. Below Mach 1,
   angles above 10 degrees give a warning and angles above 20 degrees are rejected.
 - Mixed flow is not supported: the air must be slower than sound everywhere on the
   airfoil, or faster than sound everywhere with shocks attached to the nose.
 - Subsonic shapes are NACA four-digit sections from 5% to 30% thick. Supersonic
   shapes are symmetric diamonds from 1% to 30% thick, up to Mach 5.
-- Everything is two-dimensional.
+- AeroLang files are two-dimensional. 3D wings are only in the app.
 
 This is a hobby project. Do not use it to design anything that has to fly safely.
 

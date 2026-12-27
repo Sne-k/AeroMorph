@@ -5,3 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+
+# Without this, `cargo run` makes the app too slow to follow a slider.
+[profile.dev]
+opt-level = 2

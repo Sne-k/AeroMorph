@@ -16,7 +16,12 @@ const PANELS_PER_SIDE: usize = 100;
 
 /// Prepares a NACA shape. This is the slow part, and it is the same at any speed or angle.
 pub fn prepare(shape: &Naca4) -> Result<Wing, SolveError> {
-    Wing::new(&shape.outline(PANELS_PER_SIDE))
+    Wing::new(&outline(shape))
+}
+
+/// The outline that [`prepare`] uses.
+pub(super) fn outline(shape: &Naca4) -> Vec<Point> {
+    shape.outline(PANELS_PER_SIDE)
 }
 
 /// Solves the flow around a prepared wing, including the effect of air compressing
@@ -132,6 +137,21 @@ impl Wing {
         })
     }
 
+    /// The air speed at the middle of each panel, positive in outline order.
+    pub(super) fn surface_speeds(&self, alpha: f64) -> Vec<f64> {
+        let (sin, cos) = alpha.sin_cos();
+        let mix = |panel: &PanelFlow| panel.speed[0] * cos + panel.speed[1] * sin;
+        self.panels.iter().map(mix).collect()
+    }
+
+    /// The angle that gives this lift coefficient, if air could not be compressed.
+    /// `None` if no angle does.
+    pub fn angle_for_lift(&self, cl: f64) -> Option<f64> {
+        let [level, below] = self.circulation;
+        let share = cl / (4.0 * PI * level.hypot(below));
+        (share.abs() <= 1.0).then(|| share.asin() - level.atan2(below))
+    }
+
     /// The flow at one angle, as if air could not be compressed.
     pub fn solve_incompressible(&self, alpha: f64) -> Solution {
         let (sin, cos) = alpha.sin_cos();
@@ -218,7 +238,7 @@ impl Panel {
 
 /// Gaussian elimination with partial pivoting, for two right-hand sides at once.
 /// `None` if there is no unique solution.
-fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
+pub(super) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
     let n = b.len();
     for col in 0..n {
         let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;

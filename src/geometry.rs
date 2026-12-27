@@ -127,14 +127,15 @@ impl Naca4 {
         lower.chain(upper).collect()
     }
 
-    fn surface(&self, x: f64, side: f64) -> Point {
-        // The last coefficient is the variant that closes the trailing edge to a point.
-        let half_thickness = 5.0
-            * self.thickness
-            * (0.2969 * x.sqrt() - 0.1260 * x - 0.3516 * x.powi(2) + 0.2843 * x.powi(3)
-                - 0.1036 * x.powi(4));
+    /// How steeply the centre line rises at `x`.
+    pub fn camber_slope(&self, x: f64) -> f64 {
+        self.centre_line(x).1
+    }
+
+    /// Height and slope of the centre line at `x`.
+    fn centre_line(&self, x: f64) -> (f64, f64) {
         let (m, p) = (self.camber, self.camber_position);
-        let (centre, slope) = if m == 0.0 {
+        if m == 0.0 {
             (0.0, 0.0)
         } else if x < p {
             (
@@ -147,7 +148,16 @@ impl Naca4 {
                 scale * (1.0 - 2.0 * p + 2.0 * p * x - x * x),
                 2.0 * scale * (p - x),
             )
-        };
+        }
+    }
+
+    fn surface(&self, x: f64, side: f64) -> Point {
+        // The last coefficient is the variant that closes the trailing edge to a point.
+        let half_thickness = 5.0
+            * self.thickness
+            * (0.2969 * x.sqrt() - 0.1260 * x - 0.3516 * x.powi(2) + 0.2843 * x.powi(3)
+                - 0.1036 * x.powi(4));
+        let (centre, slope) = self.centre_line(x);
         let angle = slope.atan();
         Point {
             x: x - side * half_thickness * angle.sin(),

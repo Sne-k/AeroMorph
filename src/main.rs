@@ -16,11 +16,14 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        [] | ["app"] => aeromorph::app::run(true),
+        ["app", "--no-window"] => aeromorph::app::run(false),
         ["run", path] => run(path),
         ["parse", path] => print_tree(path),
         ["time", path] => time(path),
         _ => {
-            eprintln!("usage: aeromorph run <file.aero>     calculate and plot");
+            eprintln!("usage: aeromorph                     open the app");
+            eprintln!("       aeromorph run <file.aero>     calculate and plot");
             eprintln!("       aeromorph parse <file.aero>   show how the file is understood");
             eprintln!("       aeromorph time <file.aero>    measure what reusing work saves");
             return ExitCode::from(2);
