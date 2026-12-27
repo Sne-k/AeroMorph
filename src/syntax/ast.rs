@@ -23,6 +23,14 @@ pub enum StmtKind {
     },
     /// `output CL, CP`
     Output { names: Vec<Ident> },
+    /// `sweep a in -4deg..10deg step 1deg { ... }`
+    Sweep {
+        variable: Ident,
+        start: Expr,
+        end: Expr,
+        step: Expr,
+        body: Vec<Stmt>,
+    },
 }
 
 /// One `name: value` entry between the braces of a `solve`.
@@ -51,6 +59,8 @@ pub enum ExprKind {
     Number { value: f64, unit: Option<String> },
     /// `"0012"`
     Str(String),
+    /// The name of something defined earlier, such as a sweep variable.
+    Name(String),
     /// `naca("0012")`
     Call { callee: Ident, args: Vec<Expr> },
 }

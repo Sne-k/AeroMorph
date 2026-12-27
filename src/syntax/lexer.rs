@@ -49,6 +49,10 @@ impl Lexer<'_> {
             ')' => TokenKind::RParen,
             '{' => TokenKind::LBrace,
             '}' => TokenKind::RBrace,
+            '.' if self.peek() == Some('.') => {
+                self.pos += 1; // the second dot
+                TokenKind::DotDot
+            }
             '"' => self.string(start)?,
             c if c.is_ascii_digit() => self.number(start),
             c if c.is_ascii_alphabetic() || c == '_' => self.word(start),
@@ -100,6 +104,9 @@ impl Lexer<'_> {
             "solve" => TokenKind::Solve,
             "at" => TokenKind::At,
             "output" => TokenKind::Output,
+            "sweep" => TokenKind::Sweep,
+            "in" => TokenKind::In,
+            "step" => TokenKind::Step,
             name => TokenKind::Ident(name.to_string()),
         }
     }

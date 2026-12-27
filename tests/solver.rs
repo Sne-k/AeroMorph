@@ -4,8 +4,8 @@ use std::f64::consts::PI;
 
 use aeromorph::geometry::{Airfoil, Naca4, Point};
 use aeromorph::ir::Case;
-use aeromorph::solver::panel::solve_incompressible;
-use aeromorph::solver::{Solution, SolveError, solve};
+use aeromorph::solver::panel::Wing;
+use aeromorph::solver::{Solution, SolveError, Solver, solve};
 
 #[track_caller]
 fn assert_close(actual: f64, expected: f64, tolerance: f64) {
@@ -84,6 +84,20 @@ fn locally_supersonic_flow_is_refused() {
 }
 
 /// A Karman-Trefftz airfoil comes from bending a circle, so its flow has an exact formula.
+/// Reusing a wing must not change any answer, whatever ran before.
+#[test]
+fn reused_work_gives_identical_answers() {
+    let mut shared = Solver::default();
+    for degrees in [-4.0, 0.0, 5.0, 12.0] {
+        for (code, mach) in [("0012", 0.1), ("2412", 0.1), ("0012", 0.3)] {
+            let case = case(code, mach, degrees);
+            let reused = shared.solve(&case.airfoil, case.mach, case.alpha);
+            assert_eq!(reused, solve(&case));
+        }
+    }
+    assert_eq!(shared.prepared_shapes(), 2);
+}
+
 /// Returns the relative lift error, then the pressure error on each panel as (x, error).
 fn compare_with_exact(n: usize) -> (f64, Vec<(f64, f64)>) {
     let k = 2.0 - 10.0 / 180.0; // a 10 degree wedge at the trailing edge
@@ -120,7 +134,9 @@ fn compare_with_exact(n: usize) -> (f64, Vec<(f64, f64)>) {
             y: z.1 / chord,
         })
         .collect();
-    let solution = solve_incompressible(&outline, alpha).expect("should solve");
+    let solution = Wing::new(&outline)
+        .expect("should solve")
+        .solve_incompressible(alpha);
 
     let exact_cl = 8.0 * PI * radius / chord * (alpha + camber).sin();
     let circulation = 4.0 * PI * radius * (alpha + camber).sin();

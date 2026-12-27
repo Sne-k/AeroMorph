@@ -147,3 +147,23 @@ fn t15_eof_sits_at_the_end_of_the_source() {
         Span::new(4, 4)
     );
 }
+
+#[test]
+fn t16_ranges() {
+    assert_eq!(
+        kinds("sweep a in -4deg..10deg step 0.5deg"),
+        vec![
+            Sweep,
+            ident("a"),
+            In,
+            Minus,
+            with_unit(4.0, "deg"),
+            DotDot,
+            with_unit(10.0, "deg"),
+            Step,
+            with_unit(0.5, "deg"),
+            Eof
+        ]
+    );
+    assert_eq!(kinds("1..2"), vec![number(1.0), DotDot, number(2.0), Eof]);
+}

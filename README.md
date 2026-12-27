@@ -36,6 +36,18 @@ wing (10% diamond) at mach 2, alpha 5.00 deg
 
 ![Pressure on a 10% thick diamond airfoil at Mach 2 and 5 degrees, constant on each face with a jump halfway along](docs/supersonic-plot.svg)
 
+A sweep tries many angles at once and charts the lift:
+
+```text
+let foil = naca("0012")
+sweep a in -4deg..10deg step 1deg {
+    solve foil at { mach: 0.1, alpha: a }
+    output CL
+}
+```
+
+![Lift coefficient of a NACA 0012 airfoil rising in an almost straight line from -0.49 at -4 degrees to 1.21 at 10 degrees](docs/sweep-plot.svg)
+
 ## Try it
 
 You need a recent version of [Rust](https://rustup.rs). Then:
@@ -45,6 +57,7 @@ git clone https://github.com/Sne-k/AeroMorph.git
 cd AeroMorph
 cargo run -- run demo.aero
 cargo run -- run supersonic.aero
+cargo run -- run sweep.aero
 ```
 
 `cargo run -- parse demo.aero` shows how AeroMorph understands a file, and
@@ -58,6 +71,7 @@ cargo run -- run supersonic.aero
 | `let wing = diamond(0.1)` | Name a diamond shape, here 10% as thick as it is long |
 | `solve foil at { mach: 0.1, alpha: 5deg }` | Set the air speed and the angle of attack (`deg` or `rad`) |
 | `output CL, CD, CP` | Ask for lift, shock drag (supersonic only) or the pressure plot |
+| `sweep a in -4deg..10deg step 1deg { ... }` | Repeat the `solve` lines inside for each angle, using `alpha: a` |
 
 Requests that make no sense are rejected, with the place in the file:
 
@@ -76,7 +90,16 @@ nose, such as diamond(0.1)
 3. **Solver:** chosen by speed. Below Mach 1, a vortex panel method (Kuethe and
    Chow) with 200 panels and a Prandtl-Glauert correction for compressibility.
    Above Mach 1, shock-expansion theory.
-4. **Plot:** the pressure is drawn as an SVG.
+4. **Plot:** pressure and lift are drawn as SVGs.
+
+Most of the subsonic work depends only on the wing's shape, so each shape is
+prepared once and reused for every angle and speed in the file. For the 15 angles
+above, that took about 25 ms instead of 370 ms on the author's computer, roughly
+15 times as fast with identical answers. To measure it on yours:
+
+```sh
+cargo run --release -- time sweep.aero
+```
 
 There are no dependencies beyond the Rust standard library.
 
@@ -101,7 +124,7 @@ This is a hobby project. Do not use it to design anything that has to fly safely
 
 ## Ideas for later
 
-- Sweeps over many angles and speeds
+- Sweeps over speed as well as angle
 - Transonic flow through [SU2](https://su2code.github.io)
 
 ## Licence

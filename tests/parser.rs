@@ -197,3 +197,33 @@ fn t16_expression_spans() {
         other => panic!("expected a let, got {other:?}"),
     }
 }
+
+#[test]
+fn t17_names_as_values() {
+    assert_eq!(expr("alpha").kind, ExprKind::Name("alpha".to_string()));
+}
+
+#[test]
+fn t18_sweeps() {
+    let source =
+        "sweep a in -4deg..10deg step 1deg { solve f at { alpha: a } output CL } output CD";
+    let statements = statements(source);
+    assert_eq!(statements.len(), 2);
+    match &statements[0].kind {
+        StmtKind::Sweep {
+            variable,
+            start,
+            end,
+            step,
+            body,
+        } => {
+            assert_eq!(variable.name, "a");
+            assert_eq!(start.kind, number(-4.0, Some("deg")));
+            assert_eq!(end.kind, number(10.0, Some("deg")));
+            assert_eq!(step.kind, number(1.0, Some("deg")));
+            assert_eq!(body.len(), 2);
+        }
+        other => panic!("expected a sweep, got {other:?}"),
+    }
+    assert!(text(source, statements[0].span).ends_with("output CL }"));
+}

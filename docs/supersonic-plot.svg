@@ -2,22 +2,22 @@
 <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="76" y="32" font-size="18" font-weight="600" fill="#191919">Pressure around 10% diamond</text>
 <text x="76" y="54" fill="#666666">Mach 2, angle of attack 5°, lift coefficient 0.206, shock drag 0.042. Higher on the chart means lower pressure.</text>
-<line x1="76" x2="94" y1="80" y2="80" stroke="#257de0" stroke-width="2"/><text x="101" y="84.5" fill="#191919">Upper surface</text>
-<line x1="206" x2="224" y1="80" y2="80" stroke="#f47230" stroke-width="2"/><text x="231" y="84.5" fill="#191919">Lower surface</text>
 <line x1="76" x2="730" y1="116.0" y2="116.0" stroke="#e6e6e6"/><text x="66" y="120.5" text-anchor="end" fill="#666666">-0.2</text>
 <line x1="76" x2="730" y1="180.8" y2="180.8" stroke="#e6e6e6"/><text x="66" y="185.3" text-anchor="end" fill="#666666">-0.1</text>
 <line x1="76" x2="730" y1="245.6" y2="245.6" stroke="#a8a8a8"/><text x="66" y="250.1" text-anchor="end" fill="#666666">0</text>
 <line x1="76" x2="730" y1="310.4" y2="310.4" stroke="#e6e6e6"/><text x="66" y="314.9" text-anchor="end" fill="#666666">0.1</text>
 <line x1="76" x2="730" y1="375.2" y2="375.2" stroke="#e6e6e6"/><text x="66" y="379.7" text-anchor="end" fill="#666666">0.2</text>
 <line x1="76" x2="730" y1="440.0" y2="440.0" stroke="#e6e6e6"/><text x="66" y="444.5" text-anchor="end" fill="#666666">0.3</text>
+<text transform="translate(22 278) rotate(-90)" text-anchor="middle" fill="#666666">Pressure coefficient (CP)</text>
+<text x="403" y="482" text-anchor="middle" fill="#666666">Distance from the front of the wing</text>
+<line x1="76" x2="94" y1="80" y2="80" stroke="#257de0" stroke-width="2"/><text x="101" y="84.5" fill="#191919">Upper surface</text>
+<line x1="206" x2="224" y1="80" y2="80" stroke="#f47230" stroke-width="2"/><text x="231" y="84.5" fill="#191919">Lower surface</text>
 <text x="76.0" y="460" text-anchor="middle" fill="#666666">0%</text>
 <text x="206.8" y="460" text-anchor="middle" fill="#666666">20%</text>
 <text x="337.6" y="460" text-anchor="middle" fill="#666666">40%</text>
 <text x="468.4" y="460" text-anchor="middle" fill="#666666">60%</text>
 <text x="599.2" y="460" text-anchor="middle" fill="#666666">80%</text>
 <text x="730.0" y="460" text-anchor="middle" fill="#666666">100%</text>
-<text transform="translate(22 278) rotate(-90)" text-anchor="middle" fill="#666666">Pressure coefficient (CP)</text>
-<text x="403" y="482" text-anchor="middle" fill="#666666">Distance from the front of the wing</text>
 <path d="M730.00 237.26L697.30 237.26L664.60 237.26L631.90 237.26L599.20 237.26L566.50 237.26L533.80 237.26L501.10 237.26L468.40 237.26L435.70 237.26L403.00 237.26L403.00 423.65L370.30 423.65L337.60 423.65L304.90 423.65L272.20 423.65L239.50 423.65L206.80 423.65L174.10 423.65L141.40 423.65L108.70 423.65L76.00 423.65" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <path d="M76.00 255.03L108.70 255.03L141.40 255.03L174.10 255.03L206.80 255.03L239.50 255.03L272.20 255.03L304.90 255.03L337.60 255.03L370.30 255.03L403.00 255.03L403.00 135.31L435.70 135.31L468.40 135.31L501.10 135.31L533.80 135.31L566.50 135.31L599.20 135.31L631.90 135.31L664.60 135.31L697.30 135.31L730.00 135.31" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <path d="M730.00 544.70L403.00 577.40L76.00 544.70" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>

@@ -5,7 +5,7 @@ pub mod shock;
 
 use std::fmt;
 
-use crate::geometry::Airfoil;
+use crate::geometry::{Airfoil, Naca4};
 use crate::ir::Case;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,10 +65,46 @@ impl fmt::Display for SolveError {
 
 impl std::error::Error for SolveError {}
 
+/// Runs one case on its own.
 pub fn solve(case: &Case) -> Result<Solution, SolveError> {
-    match case.airfoil {
-        Airfoil::Naca(shape) if case.mach < 1.0 => panel::solve(&shape, case.mach, case.alpha),
-        Airfoil::Diamond(shape) if case.mach > 1.0 => shock::solve(&shape, case.mach, case.alpha),
-        _ => Err(SolveError::Unsupported),
+    Solver::default().solve(&case.airfoil, case.mach, case.alpha)
+}
+
+/// Remembers the slow, shape-only part of the subsonic calculation, so that each
+/// wing shape is prepared once however many speeds and angles it is tried at.
+#[derive(Debug, Default)]
+pub struct Solver {
+    prepared: Vec<(Naca4, panel::Wing)>,
+}
+
+impl Solver {
+    pub fn solve(
+        &mut self,
+        airfoil: &Airfoil,
+        mach: f64,
+        alpha: f64,
+    ) -> Result<Solution, SolveError> {
+        match airfoil {
+            Airfoil::Naca(shape) if mach < 1.0 => panel::solve(self.wing(shape)?, mach, alpha),
+            // Supersonic cases have no slow part worth remembering.
+            Airfoil::Diamond(shape) if mach > 1.0 => shock::solve(shape, mach, alpha),
+            _ => Err(SolveError::Unsupported),
+        }
+    }
+
+    /// How many wing shapes have been prepared so far.
+    pub fn prepared_shapes(&self) -> usize {
+        self.prepared.len()
+    }
+
+    fn wing(&mut self, shape: &Naca4) -> Result<&panel::Wing, SolveError> {
+        let index = match self.prepared.iter().position(|(known, _)| known == shape) {
+            Some(index) => index,
+            None => {
+                self.prepared.push((*shape, panel::prepare(shape)?));
+                self.prepared.len() - 1
+            }
+        };
+        Ok(&self.prepared[index].1)
     }
 }

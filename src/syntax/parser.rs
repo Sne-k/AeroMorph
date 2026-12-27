@@ -8,12 +8,13 @@ use super::token::{Token, TokenKind};
 ///
 /// ```text
 /// program   = statement* EOF
-/// statement = let | solve | output
+/// statement = let | solve | output | sweep
 /// let       = "let" NAME "=" expr
 /// solve     = "solve" NAME "at" "{" (field ("," field)*)? "}"
 /// output    = "output" NAME ("," NAME)*
+/// sweep     = "sweep" NAME "in" expr ".." expr "step" expr "{" statement* "}"
 /// field     = NAME ":" expr
-/// expr      = "-"? NUMBER | STRING | NAME "(" (expr ("," expr)*)? ")"
+/// expr      = "-"? NUMBER | STRING | NAME | NAME "(" (expr ("," expr)*)? ")"
 /// ```
 ///
 /// Only the grammar is checked here. Unknown names, odd units and
@@ -45,7 +46,8 @@ impl Parser {
             TokenKind::Let => self.let_statement()?,
             TokenKind::Solve => self.solve_statement()?,
             TokenKind::Output => self.output_statement()?,
-            _ => return Err(self.unexpected("`let`, `solve` or `output`")),
+            TokenKind::Sweep => self.sweep_statement()?,
+            _ => return Err(self.unexpected("`let`, `solve`, `output` or `sweep`")),
         };
         let span = self.span_from(start);
         Ok(Stmt { kind, span })
@@ -78,6 +80,30 @@ impl Parser {
         Ok(StmtKind::Output { names })
     }
 
+    fn sweep_statement(&mut self) -> Result<StmtKind, SyntaxError> {
+        self.expect(TokenKind::Sweep, "`sweep`")?;
+        let variable = self.name()?;
+        self.expect(TokenKind::In, "`in`")?;
+        let start = self.expr()?;
+        self.expect(TokenKind::DotDot, "`..`")?;
+        let end = self.expr()?;
+        self.expect(TokenKind::Step, "`step`")?;
+        let step = self.expr()?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut body = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            body.push(self.statement()?);
+        }
+        self.expect(TokenKind::RBrace, "`}`")?;
+        Ok(StmtKind::Sweep {
+            variable,
+            start,
+            end,
+            step,
+            body,
+        })
+    }
+
     fn field(&mut self) -> Result<Field, SyntaxError> {
         let name = self.name()?;
         self.expect(TokenKind::Colon, "`:`")?;
@@ -107,15 +133,18 @@ impl Parser {
                 self.advance();
                 ExprKind::Str(text)
             }
-            TokenKind::Ident(_) => self.call()?,
+            TokenKind::Ident(_) => self.name_or_call()?,
             _ => return Err(self.unexpected("a value")),
         };
         let span = self.span_from(start);
         Ok(Expr { kind, span })
     }
 
-    fn call(&mut self) -> Result<ExprKind, SyntaxError> {
+    fn name_or_call(&mut self) -> Result<ExprKind, SyntaxError> {
         let callee = self.name()?;
+        if self.peek().kind != TokenKind::LParen {
+            return Ok(ExprKind::Name(callee.name));
+        }
         self.expect(TokenKind::LParen, "`(`")?;
         let mut args = Vec::new();
         if self.peek().kind != TokenKind::RParen {

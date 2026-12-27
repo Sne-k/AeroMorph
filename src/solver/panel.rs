@@ -14,10 +14,15 @@ use crate::geometry::{Naca4, Point};
 /// Panels on each of the upper and lower surfaces.
 const PANELS_PER_SIDE: usize = 100;
 
-/// Solves the flow around a wing, including the effect of air compressing at higher speeds.
-pub fn solve(shape: &Naca4, mach: f64, alpha: f64) -> Result<Solution, SolveError> {
-    let outline = shape.outline(PANELS_PER_SIDE);
-    let mut solution = solve_incompressible(&outline, alpha)?;
+/// Prepares a NACA shape. This is the slow part, and it is the same at any speed or angle.
+pub fn prepare(shape: &Naca4) -> Result<Wing, SolveError> {
+    Wing::new(&shape.outline(PANELS_PER_SIDE))
+}
+
+/// Solves the flow around a prepared wing, including the effect of air compressing
+/// at higher speeds.
+pub fn solve(wing: &Wing, mach: f64, alpha: f64) -> Result<Solution, SolveError> {
+    let mut solution = wing.solve_incompressible(alpha);
 
     // Prandtl-Glauert: slightly squeezable air strengthens every pressure change.
     let factor = 1.0 / (1.0 - mach.powi(2)).sqrt();
@@ -45,64 +50,106 @@ fn critical_cp(mach: f64) -> f64 {
     2.0 / (GAMMA * m2) * (ratio.powf(GAMMA / (GAMMA - 1.0)) - 1.0)
 }
 
-/// Solves the flow around any closed outline with a chord of 1. The points run from
-/// the trailing edge along the lower surface, then back along the upper one.
-pub fn solve_incompressible(outline: &[Point], alpha: f64) -> Result<Solution, SolveError> {
-    let panels: Vec<Panel> = outline
-        .windows(2)
-        .map(|ends| Panel::new(ends[0], ends[1]))
-        .collect();
-    let n = panels.len();
+/// The airflow around one shape, ready to be evaluated at any angle.
+///
+/// Air arriving at an angle is a mix of air arriving level and air arriving straight
+/// from below. So the equations are solved once for those two, and every angle is
+/// then a weighted sum of the two answers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wing {
+    panels: Vec<PanelFlow>,
+    /// Total circulation in level air, and in air from below.
+    circulation: [f64; 2],
+}
 
-    // One row per panel saying that no air crosses it. The unknowns are the
-    // vortex strengths at the n + 1 outline points.
-    let mut matrix = vec![vec![0.0; n + 1]; n + 1];
-    let mut along = vec![vec![0.0; n + 1]; n];
-    let mut rhs = vec![0.0; n + 1];
-    for (i, target) in panels.iter().enumerate() {
-        for (j, source) in panels.iter().enumerate() {
-            let influence = if i == j {
-                Influence::OWN
-            } else {
-                source.influence_on(target)
-            };
-            matrix[i][j] += influence.normal[0];
-            matrix[i][j + 1] += influence.normal[1];
-            along[i][j] += influence.tangent[0];
-            along[i][j + 1] += influence.tangent[1];
-        }
-        rhs[i] = (target.angle - alpha).sin();
-    }
-    // Kutta condition: the flow leaves the trailing edge smoothly.
-    matrix[n][0] = 1.0;
-    matrix[n][n] = 1.0;
+#[derive(Debug, Clone, PartialEq)]
+struct PanelFlow {
+    x: f64,
+    /// Air speed along the panel in level air, and in air from below.
+    speed: [f64; 2],
+}
 
-    let strengths = solve_linear(matrix, rhs).ok_or(SolveError::Singular)?;
+impl Wing {
+    /// Prepares any closed outline with a chord of 1. The points run from the
+    /// trailing edge along the lower surface, then back along the upper one.
+    pub fn new(outline: &[Point]) -> Result<Self, SolveError> {
+        let panels: Vec<Panel> = outline
+            .windows(2)
+            .map(|ends| Panel::new(ends[0], ends[1]))
+            .collect();
+        let n = panels.len();
 
-    let pressure = panels
-        .iter()
-        .zip(&along)
-        .map(|(panel, row)| {
-            let induced: f64 = row.iter().zip(&strengths).map(|(a, g)| a * g).sum();
-            let speed = (panel.angle - alpha).cos() + induced;
-            PressurePoint {
-                x: panel.middle.x,
-                cp: 1.0 - speed * speed,
+        // One row per panel saying that no air crosses it. The unknowns are the
+        // vortex strengths at the n + 1 outline points.
+        let mut matrix = vec![vec![0.0; n + 1]; n + 1];
+        let mut along = vec![vec![0.0; n + 1]; n];
+        let mut rhs = vec![[0.0; 2]; n + 1];
+        for (i, target) in panels.iter().enumerate() {
+            for (j, source) in panels.iter().enumerate() {
+                let influence = if i == j {
+                    Influence::OWN
+                } else {
+                    source.influence_on(target)
+                };
+                matrix[i][j] += influence.normal[0];
+                matrix[i][j + 1] += influence.normal[1];
+                along[i][j] += influence.tangent[0];
+                along[i][j + 1] += influence.tangent[1];
             }
-        })
-        .collect();
+            rhs[i] = [target.angle.sin(), -target.angle.cos()];
+        }
+        // Kutta condition: the flow leaves the trailing edge smoothly.
+        matrix[n][0] = 1.0;
+        matrix[n][n] = 1.0;
 
-    // Kutta-Joukowski: lift is proportional to the total circulation.
-    let circulation: f64 = panels
-        .iter()
-        .zip(strengths.windows(2))
-        .map(|(panel, ends)| 0.5 * (ends[0] + ends[1]) * panel.length)
-        .sum();
-    Ok(Solution {
-        cl: 4.0 * PI * circulation,
-        cd: None,
-        pressure,
-    })
+        let strengths = solve_linear(matrix, rhs).ok_or(SolveError::Singular)?;
+
+        let flows = panels
+            .iter()
+            .zip(&along)
+            .map(|(panel, row)| {
+                let mut speed = [panel.angle.cos(), panel.angle.sin()];
+                for (influence, strength) in row.iter().zip(&strengths) {
+                    speed[0] += influence * strength[0];
+                    speed[1] += influence * strength[1];
+                }
+                PanelFlow {
+                    x: panel.middle.x,
+                    speed,
+                }
+            })
+            .collect();
+        let circulation = [0, 1].map(|flow| {
+            panels
+                .iter()
+                .zip(strengths.windows(2))
+                .map(|(panel, ends)| 0.5 * (ends[0][flow] + ends[1][flow]) * panel.length)
+                .sum()
+        });
+        Ok(Self {
+            panels: flows,
+            circulation,
+        })
+    }
+
+    /// The flow at one angle, as if air could not be compressed.
+    pub fn solve_incompressible(&self, alpha: f64) -> Solution {
+        let (sin, cos) = alpha.sin_cos();
+        let mix = |[level, below]: [f64; 2]| level * cos + below * sin;
+        Solution {
+            // Kutta-Joukowski: lift is proportional to the total circulation.
+            cl: 4.0 * PI * mix(self.circulation),
+            cd: None,
+            pressure: self
+                .panels
+                .iter()
+                .map(|panel| PressurePoint {
+                    x: panel.x,
+                    cp: 1.0 - mix(panel.speed).powi(2),
+                })
+                .collect(),
+        }
+    }
 }
 
 struct Panel {
@@ -169,8 +216,9 @@ impl Panel {
     }
 }
 
-/// Gaussian elimination with partial pivoting. `None` if there is no unique solution.
-fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+/// Gaussian elimination with partial pivoting, for two right-hand sides at once.
+/// `None` if there is no unique solution.
+fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
     let n = b.len();
     for col in 0..n {
         let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
@@ -182,17 +230,21 @@ fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
 
         let (done, below) = a.split_at_mut(col + 1);
         let pivot_row = &done[col];
-        for (offset, row) in below.iter_mut().enumerate() {
+        let pivot_rhs = b[col];
+        for (row, rhs) in below.iter_mut().zip(&mut b[col + 1..]) {
             let factor = row[col] / pivot_row[col];
             for (value, above) in row[col..].iter_mut().zip(&pivot_row[col..]) {
                 *value -= factor * above;
             }
-            b[col + 1 + offset] -= factor * b[col];
+            rhs[0] -= factor * pivot_rhs[0];
+            rhs[1] -= factor * pivot_rhs[1];
         }
     }
     for row in (0..n).rev() {
-        let known: f64 = (row + 1..n).map(|k| a[row][k] * b[k]).sum();
-        b[row] = (b[row] - known) / a[row][row];
+        for side in 0..2 {
+            let known: f64 = (row + 1..n).map(|k| a[row][k] * b[k][side]).sum();
+            b[row][side] = (b[row][side] - known) / a[row][row];
+        }
     }
     Some(b)
 }

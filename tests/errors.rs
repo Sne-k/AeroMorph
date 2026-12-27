@@ -167,3 +167,24 @@ fn t18_missing_opening_paren() {
 fn t19_missing_closing_paren() {
     assert_eq!(unexpected_token("let x = f(5"), (TokenKind::Eof, (1, 12)));
 }
+
+#[test]
+fn t20_broken_sweeps() {
+    let number = |value| TokenKind::Number { value, unit: None };
+    assert_eq!(
+        unexpected_token("sweep a 1..2 step 1 {}"),
+        (number(1.0), (1, 9))
+    );
+    assert_eq!(
+        unexpected_token("sweep a in 1 2 step 1 {}"),
+        (number(2.0), (1, 14))
+    );
+    assert_eq!(
+        unexpected_token("sweep a in 1..2 {}"),
+        (TokenKind::LBrace, (1, 17))
+    );
+    assert_eq!(
+        unexpected_token("sweep a in 1..2 step 1 { output CL"),
+        (TokenKind::Eof, (1, 35))
+    );
+}

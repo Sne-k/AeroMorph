@@ -1,6 +1,6 @@
 //! Programs that are written correctly but may not make physical sense.
 
-use aeromorph::ir::Quantity;
+use aeromorph::ir::{Case, Quantity, Run, Sweep};
 use aeromorph::sema::{Analysis, Diagnostic, analyze};
 use aeromorph::syntax::parse;
 
@@ -23,6 +23,30 @@ fn rejects(source: &str, at: &str, message: &str) {
     );
 }
 
+fn single(analysis: &Analysis) -> &Case {
+    match &analysis.runs[0] {
+        Run::Single(case) => case,
+        other => panic!("expected a single case, got {other:?}"),
+    }
+}
+
+fn sweeps(source: &str) -> Vec<Sweep> {
+    let runs = check(source).expect("should be accepted").runs;
+    runs.into_iter()
+        .filter_map(|run| match run {
+            Run::Sweep(sweep) => Some(sweep),
+            Run::Single(_) => None,
+        })
+        .collect()
+}
+
+/// A sweep over `range` with `body` inside, for a wing called `f`.
+fn sweep(range: &str, body: &str) -> String {
+    format!("let f = naca(\"0012\") sweep a in {range} {{ {body} }}")
+}
+
+const BODY: &str = "solve f at { mach: 0.1, alpha: a } output CL";
+
 fn with_flow(flow: &str) -> String {
     format!("let foil = naca(\"0012\") solve foil at {{ {flow} }} output CL")
 }
@@ -31,7 +55,7 @@ fn with_flow(flow: &str) -> String {
 fn the_demo_becomes_one_case() {
     let analysis = check(include_str!("../demo.aero")).expect("should be accepted");
     assert!(analysis.warnings.is_empty());
-    let [case] = analysis.cases.as_slice() else {
+    let [Run::Single(case)] = analysis.runs.as_slice() else {
         panic!("expected one case")
     };
     assert_eq!(case.airfoil.to_string(), "NACA 0012");
@@ -43,7 +67,7 @@ fn the_demo_becomes_one_case() {
 #[test]
 fn radians_work_too() {
     let analysis = check(&with_flow("mach: 0, alpha: 0.1rad")).expect("should be accepted");
-    assert_eq!(analysis.cases[0].alpha, 0.1);
+    assert_eq!(single(&analysis).alpha, 0.1);
 }
 
 #[test]
@@ -138,9 +162,9 @@ fn round_noses_are_rejected_at_supersonic_speed() {
 fn diamonds_are_supersonic_only() {
     let analysis = check(include_str!("../supersonic.aero")).expect("should be accepted");
     assert!(analysis.warnings.is_empty());
-    assert_eq!(analysis.cases[0].airfoil.to_string(), "10% diamond");
+    assert_eq!(single(&analysis).airfoil.to_string(), "10% diamond");
     assert_eq!(
-        analysis.cases[0].outputs,
+        single(&analysis).outputs,
         [Quantity::Cl, Quantity::Cd, Quantity::Cp]
     );
     rejects(
@@ -156,4 +180,122 @@ fn bad_diamonds_are_rejected() {
     rejects("let f = diamond(-0.1)", "-0.1", "0.1 is 10%");
     rejects("let f = diamond(\"0012\")", "diamond", "plain number");
     rejects("let f = diamond(0.1, 0.2)", "diamond", "plain number");
+}
+
+#[test]
+fn a_sweep_covers_every_angle_including_the_end() {
+    let found = sweeps(include_str!("../sweep.aero"));
+    assert_eq!(found.len(), 1);
+    let degrees: Vec<f64> = found[0].alphas.iter().map(|a| a.to_degrees()).collect();
+    assert_eq!(degrees.len(), 15);
+    for (i, angle) in degrees.iter().enumerate() {
+        assert!(
+            (angle - (i as f64 - 4.0)).abs() < 1e-9,
+            "angle {i} is {angle}"
+        );
+    }
+    assert_eq!(found[0].outputs, [Quantity::Cl]);
+}
+
+#[test]
+fn steps_that_miss_the_end_stop_before_it() {
+    let found = sweeps(&sweep("0deg..5deg step 2deg", BODY));
+    assert_eq!(found[0].alphas.len(), 3);
+    // 0.1 has no exact binary form, so naive adding would lose or gain an angle.
+    let found = sweeps(&sweep("0deg..1deg step 0.1deg", BODY));
+    assert_eq!(found[0].alphas.len(), 11);
+}
+
+#[test]
+fn one_sweep_can_hold_several_solves_and_keeps_the_order() {
+    let source = "let f = naca(\"0012\") let g = naca(\"2412\")
+        solve f at { mach: 0.1, alpha: 5deg } output CL
+        sweep a in 0deg..12deg step 1deg {
+            solve f at { mach: 0.1, alpha: a } output CL
+            solve g at { mach: 0.1, alpha: a } output CL
+        }
+        solve g at { mach: 0.1, alpha: 5deg } output CL";
+    let analysis = check(source).expect("should be accepted");
+    assert!(matches!(
+        analysis.runs.as_slice(),
+        [Run::Single(_), Run::Sweep(_), Run::Sweep(_), Run::Single(_)]
+    ));
+    assert_eq!(
+        analysis.warnings.len(),
+        1,
+        "one stall warning, not one per solve"
+    );
+}
+
+#[test]
+fn bad_ranges_are_rejected() {
+    rejects(&sweep("0..5deg step 1deg", BODY), "0..", "unit");
+    rejects(&sweep("0deg..5deg step 1", BODY), "1 {", "unit");
+    rejects(&sweep("0deg..5deg step 0deg", BODY), "0deg {", "above 0");
+    rejects(&sweep("0deg..5deg step -1deg", BODY), "-1deg", "above 0");
+    rejects(
+        &sweep("5deg..0deg step 1deg", BODY),
+        "0deg",
+        "above its start",
+    );
+    rejects(&sweep("0deg..5deg step 9deg", BODY), "9deg", "larger than");
+    rejects(
+        &sweep("0deg..5deg step 0.001deg", BODY),
+        "0.001deg",
+        "more than 1000",
+    );
+    rejects(
+        &sweep("0deg..30deg step 1deg", BODY),
+        "0deg..30deg",
+        "stalled",
+    );
+}
+
+#[test]
+fn sweeps_must_make_sense() {
+    let range = "0deg..5deg step 1deg";
+    let fixed = "solve f at { mach: 0.1, alpha: 5deg } output CL";
+    rejects(&sweep(range, fixed), "solve", "does not use `a`");
+    rejects(&sweep(range, ""), "a in", "needs a `solve`");
+    rejects(
+        &sweep(range, "solve f at { mach: 0.1, alpha: a }"),
+        "solve",
+        "nothing is asked",
+    );
+    rejects(
+        &sweep(range, "solve f at { mach: 0.1, alpha: b } output CL"),
+        "b }",
+        "not an angle",
+    );
+    rejects(
+        &sweep(range, "solve f at { mach: a, alpha: a } output CL"),
+        "a, alpha",
+        "plain number",
+    );
+    rejects(&sweep(range, &format!("{BODY}, CP")), "CP", "separate plot");
+    rejects(&sweep(range, &format!("{BODY}, CD")), "CD", "friction");
+    rejects(
+        &sweep(
+            range,
+            "let g = naca(\"0012\") solve g at { mach: 0.1, alpha: a } output CL",
+        ),
+        "g = ",
+        "before the sweep",
+    );
+    rejects(
+        &sweep(range, &format!("{BODY} sweep b in {range} {{ {BODY} }}")),
+        "b in",
+        "another sweep",
+    );
+    rejects(
+        &format!("{} output CL", sweep(range, BODY)),
+        "output CL",
+        "inside the same sweep",
+    );
+    rejects(&with_flow("mach: 0.1, alpha: a"), "a }", "not an angle");
+    rejects(
+        &format!("let a = naca(\"0012\") sweep a in {range} {{ {BODY} }}"),
+        "a in",
+        "already defined",
+    );
 }

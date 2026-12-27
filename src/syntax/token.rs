@@ -15,6 +15,9 @@ pub enum TokenKind {
     Solve,
     At,
     Output,
+    Sweep,
+    In,
+    Step,
 
     /// A name such as `foil` or `CL`.
     Ident(String),
@@ -36,6 +39,8 @@ pub enum TokenKind {
     RParen,
     LBrace,
     RBrace,
+    /// `..`, between the ends of a range.
+    DotDot,
 
     /// Always the last token. Its span is empty and sits at the end of the source.
     Eof,
@@ -49,6 +54,10 @@ impl fmt::Display for TokenKind {
             TokenKind::Solve => write!(f, "`solve`"),
             TokenKind::At => write!(f, "`at`"),
             TokenKind::Output => write!(f, "`output`"),
+            TokenKind::Sweep => write!(f, "`sweep`"),
+            TokenKind::In => write!(f, "`in`"),
+            TokenKind::Step => write!(f, "`step`"),
+            TokenKind::DotDot => write!(f, "`..`"),
             TokenKind::Ident(name) => write!(f, "the name `{name}`"),
             TokenKind::Number { value, unit } => {
                 let unit = unit.as_deref().unwrap_or("");

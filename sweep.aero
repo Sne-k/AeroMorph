@@ -1,0 +1,5 @@
+let foil = naca("0012")
+sweep a in -4deg..10deg step 1deg {
+    solve foil at { mach: 0.1, alpha: a }
+    output CL
+}
