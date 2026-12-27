@@ -18,6 +18,24 @@ foil (NACA 0012) at mach 0.1, alpha 5.00 deg
 
 ![Pressure along the upper and lower surfaces of a NACA 0012 airfoil at 5 degrees, with low pressure peaking near the nose of the upper surface](docs/pressure-plot.svg)
 
+At supersonic speed, AeroMorph switches to a different method and can also give
+the drag caused by shock waves:
+
+```text
+let wing = diamond(0.1)
+solve wing at { mach: 2, alpha: 5deg }
+output CL, CD, CP
+```
+
+```text
+wing (10% diamond) at mach 2, alpha 5.00 deg
+  CL = 0.2059
+  CD = 0.0417 (from shock waves only; friction is not included)
+  CP plot saved to supersonic-cp.svg
+```
+
+![Pressure on a 10% thick diamond airfoil at Mach 2 and 5 degrees, constant on each face with a jump halfway along](docs/supersonic-plot.svg)
+
 ## Try it
 
 You need a recent version of [Rust](https://rustup.rs). Then:
@@ -26,6 +44,7 @@ You need a recent version of [Rust](https://rustup.rs). Then:
 git clone https://github.com/Sne-k/AeroMorph.git
 cd AeroMorph
 cargo run -- run demo.aero
+cargo run -- run supersonic.aero
 ```
 
 `cargo run -- parse demo.aero` shows how AeroMorph understands a file, and
@@ -36,13 +55,17 @@ cargo run -- run demo.aero
 | Statement | Meaning |
 |---|---|
 | `let foil = naca("2412")` | Name a wing shape, using a NACA four-digit code |
+| `let wing = diamond(0.1)` | Name a diamond shape, here 10% as thick as it is long |
 | `solve foil at { mach: 0.1, alpha: 5deg }` | Set the air speed and the angle of attack (`deg` or `rad`) |
-| `output CL, CP` | Ask for the lift coefficient, the pressure plot, or both |
+| `output CL, CD, CP` | Ask for lift, shock drag (supersonic only) or the pressure plot |
 
 Requests that make no sense are rejected, with the place in the file:
 
 ```text
 demo.aero:2:23: error: `mach` cannot be negative
+demo.aero:2:7: error: NACA 0012 has a round nose, so at mach 2 its shock wave stands
+off in front of the wing; the supersonic solver needs the shock attached to a sharp
+nose, such as diamond(0.1)
 ```
 
 ## How it works
@@ -50,28 +73,34 @@ demo.aero:2:23: error: `mach` cannot be negative
 1. **Syntax:** a hand-written lexer and parser turn the text into a syntax tree.
 2. **Semantic analysis:** units, ranges and names are checked, producing a
    solver-independent description of each case (AeroIR).
-3. **Solver:** a vortex panel method (Kuethe and Chow) with 200 panels, plus a
-   Prandtl-Glauert correction for compressibility.
+3. **Solver:** chosen by speed. Below Mach 1, a vortex panel method (Kuethe and
+   Chow) with 200 panels and a Prandtl-Glauert correction for compressibility.
+   Above Mach 1, shock-expansion theory.
 4. **Plot:** the pressure is drawn as an SVG.
 
 There are no dependencies beyond the Rust standard library.
 
 ## Accuracy and limits
 
-The solver is tested against a Karman-Trefftz airfoil, which has an exact
+The subsonic solver is tested against a Karman-Trefftz airfoil, which has an exact
 solution. Lift agrees to within 0.02%. The pressure coefficient differs by 0.006
 on average and by 0.06 at worst, at the nose.
 
-- Friction is ignored, so there is no drag and no stall. Angles above 10 degrees
-  give a warning, and angles above 20 degrees are rejected.
-- The flow must stay below the speed of sound everywhere on the airfoil.
-- Only two-dimensional NACA four-digit sections from 5% to 30% thick are supported.
+The supersonic solver is tested against the shock and expansion tables in NACA
+Report 1135, and against linear theory for thin wings at small angles.
+
+- Friction is ignored, so there is no friction drag and no stall. Below Mach 1,
+  angles above 10 degrees give a warning and angles above 20 degrees are rejected.
+- Mixed flow is not supported: the air must be slower than sound everywhere on the
+  airfoil, or faster than sound everywhere with shocks attached to the nose.
+- Subsonic shapes are NACA four-digit sections from 5% to 30% thick. Supersonic
+  shapes are symmetric diamonds from 1% to 30% thick, up to Mach 5.
+- Everything is two-dimensional.
 
 This is a hobby project. Do not use it to design anything that has to fly safely.
 
 ## Ideas for later
 
-- Supersonic flow by shock-expansion theory
 - Sweeps over many angles and speeds
 - Transonic flow through [SU2](https://su2code.github.io)
 

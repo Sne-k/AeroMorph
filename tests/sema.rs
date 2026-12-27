@@ -49,7 +49,8 @@ fn radians_work_too() {
 #[test]
 fn impossible_flow_is_rejected() {
     rejects(&with_flow("mach: -3, alpha: 5deg"), "-3", "negative");
-    rejects(&with_flow("mach: 2, alpha: 5deg"), "2", "speed of sound");
+    rejects(&with_flow("mach: 1, alpha: 5deg"), "1", "speed of sound");
+    rejects(&with_flow("mach: 9, alpha: 5deg"), "9", "above mach 5");
     rejects(
         &with_flow("mach: 0.1deg, alpha: 5deg"),
         "0.1deg",
@@ -122,4 +123,37 @@ fn doubtful_settings_only_warn() {
     assert_eq!(messages.len(), 2);
     assert!(messages[0].contains("stall"));
     assert!(messages[1].contains("no effect"));
+}
+
+#[test]
+fn round_noses_are_rejected_at_supersonic_speed() {
+    rejects(
+        "let f = naca(\"0012\") solve f at { mach: 2, alpha: 5deg } output CL",
+        "f at",
+        "round nose",
+    );
+}
+
+#[test]
+fn diamonds_are_supersonic_only() {
+    let analysis = check(include_str!("../supersonic.aero")).expect("should be accepted");
+    assert!(analysis.warnings.is_empty());
+    assert_eq!(analysis.cases[0].airfoil.to_string(), "10% diamond");
+    assert_eq!(
+        analysis.cases[0].outputs,
+        [Quantity::Cl, Quantity::Cd, Quantity::Cp]
+    );
+    rejects(
+        "let f = diamond(0.1) solve f at { mach: 0.5, alpha: 5deg } output CL",
+        "f at",
+        "sharp corners",
+    );
+}
+
+#[test]
+fn bad_diamonds_are_rejected() {
+    rejects("let f = diamond(10)", "10", "0.1 is 10%");
+    rejects("let f = diamond(-0.1)", "-0.1", "0.1 is 10%");
+    rejects("let f = diamond(\"0012\")", "diamond", "plain number");
+    rejects("let f = diamond(0.1, 0.2)", "diamond", "plain number");
 }

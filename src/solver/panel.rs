@@ -7,60 +7,20 @@
 //! Friction is ignored, so there is no drag and no stall.
 
 use std::f64::consts::PI;
-use std::fmt;
 
-use crate::geometry::Point;
-use crate::ir::Case;
+use super::{PressurePoint, Solution, SolveError};
+use crate::geometry::{Naca4, Point};
 
 /// Panels on each of the upper and lower surfaces.
 const PANELS_PER_SIDE: usize = 100;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Solution {
-    pub cl: f64,
-    /// One value per panel, in outline order: the lower surface from the trailing
-    /// edge forwards, then the upper surface from the leading edge back.
-    pub pressure: Vec<PressurePoint>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PressurePoint {
-    pub x: f64,
-    pub cp: f64,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum SolveError {
-    /// Air speeds up to the speed of sound somewhere on the surface.
-    LocallySupersonic { mach: f64 },
-    /// The equations have no usable solution.
-    Singular,
-}
-
-impl fmt::Display for SolveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::LocallySupersonic { mach } => write!(
-                f,
-                "at mach {mach} the air goes supersonic over part of this wing, which this solver cannot handle; try a lower mach or a smaller alpha"
-            ),
-            Self::Singular => write!(
-                f,
-                "the airflow equations could not be solved for this shape"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for SolveError {}
-
-/// Runs a case, including the effect of air compressing at higher speeds.
-pub fn solve(case: &Case) -> Result<Solution, SolveError> {
-    let outline = case.airfoil.outline(PANELS_PER_SIDE);
-    let mut solution = solve_incompressible(&outline, case.alpha)?;
+/// Solves the flow around a wing, including the effect of air compressing at higher speeds.
+pub fn solve(shape: &Naca4, mach: f64, alpha: f64) -> Result<Solution, SolveError> {
+    let outline = shape.outline(PANELS_PER_SIDE);
+    let mut solution = solve_incompressible(&outline, alpha)?;
 
     // Prandtl-Glauert: slightly squeezable air strengthens every pressure change.
-    let factor = 1.0 / (1.0 - case.mach.powi(2)).sqrt();
+    let factor = 1.0 / (1.0 - mach.powi(2)).sqrt();
     solution.cl *= factor;
     for point in &mut solution.pressure {
         point.cp *= factor;
@@ -71,8 +31,8 @@ pub fn solve(case: &Case) -> Result<Solution, SolveError> {
         .iter()
         .map(|p| p.cp)
         .fold(f64::INFINITY, f64::min);
-    if case.mach > 0.0 && lowest < critical_cp(case.mach) {
-        return Err(SolveError::LocallySupersonic { mach: case.mach });
+    if mach > 0.0 && lowest < critical_cp(mach) {
+        return Err(SolveError::LocallySupersonic { mach });
     }
     Ok(solution)
 }
@@ -140,6 +100,7 @@ pub fn solve_incompressible(outline: &[Point], alpha: f64) -> Result<Solution, S
         .sum();
     Ok(Solution {
         cl: 4.0 * PI * circulation,
+        cd: None,
         pressure,
     })
 }

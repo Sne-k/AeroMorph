@@ -2,9 +2,10 @@
 
 use std::f64::consts::PI;
 
-use aeromorph::geometry::{Naca4, Point};
+use aeromorph::geometry::{Airfoil, Naca4, Point};
 use aeromorph::ir::Case;
-use aeromorph::solver::{Solution, SolveError, solve, solve_incompressible};
+use aeromorph::solver::panel::solve_incompressible;
+use aeromorph::solver::{Solution, SolveError, solve};
 
 #[track_caller]
 fn assert_close(actual: f64, expected: f64, tolerance: f64) {
@@ -17,7 +18,7 @@ fn assert_close(actual: f64, expected: f64, tolerance: f64) {
 fn case(code: &str, mach: f64, degrees: f64) -> Case {
     Case {
         name: "foil".to_string(),
-        airfoil: Naca4::from_code(code).expect("valid code"),
+        airfoil: Airfoil::Naca(Naca4::from_code(code).expect("valid code")),
         mach,
         alpha: degrees.to_radians(),
         outputs: Vec::new(),
@@ -59,7 +60,7 @@ fn air_comes_to_rest_at_one_point() {
 #[test]
 fn adding_up_the_pressure_gives_the_same_lift() {
     let case = case("2412", 0.0, 5.0);
-    let outline = case.airfoil.outline(100);
+    let outline = case.airfoil.outline();
     let solution = solve(&case).expect("should solve");
     let (mut fx, mut fy) = (0.0, 0.0);
     for (ends, point) in outline.windows(2).zip(&solution.pressure) {

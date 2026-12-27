@@ -11,6 +11,77 @@ pub struct Point {
     pub y: f64,
 }
 
+/// Any wing shape AeroMorph knows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Airfoil {
+    /// Round at the front.
+    Naca(Naca4),
+    /// Sharp at the front.
+    Diamond(Diamond),
+}
+
+impl Airfoil {
+    /// The outline, in the order described at [`Naca4::outline`].
+    pub fn outline(&self) -> Vec<Point> {
+        match self {
+            Self::Naca(shape) => shape.outline(100),
+            Self::Diamond(shape) => shape.outline(),
+        }
+    }
+}
+
+impl fmt::Display for Airfoil {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Naca(shape) => shape.fmt(f),
+            Self::Diamond(shape) => shape.fmt(f),
+        }
+    }
+}
+
+/// A symmetric diamond, thickest halfway along.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Diamond {
+    /// As a fraction of the chord.
+    pub thickness: f64,
+}
+
+impl Diamond {
+    pub fn new(thickness: f64) -> Result<Self, String> {
+        if !(0.01..=0.3).contains(&thickness) {
+            return Err(format!(
+                "a diamond's thickness must be from 0.01 to 0.3 of its length, not {thickness}; for example, 0.1 is 10%"
+            ));
+        }
+        Ok(Self { thickness })
+    }
+
+    /// The angle between each face and the chord, in radians.
+    pub fn face_angle(&self) -> f64 {
+        self.thickness.atan()
+    }
+
+    fn outline(&self) -> Vec<Point> {
+        let half = 0.5 * self.thickness;
+        [
+            (1.0, 0.0),
+            (0.5, -half),
+            (0.0, 0.0),
+            (0.5, half),
+            (1.0, 0.0),
+        ]
+        .map(|(x, y)| Point { x, y })
+        .to_vec()
+    }
+}
+
+impl fmt::Display for Diamond {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let percent = (self.thickness * 10_000.0).round() / 100.0;
+        write!(f, "{percent}% diamond")
+    }
+}
+
 /// A NACA four-digit airfoil. All values are fractions of the chord.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Naca4 {

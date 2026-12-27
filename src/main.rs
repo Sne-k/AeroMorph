@@ -65,6 +65,11 @@ fn run_case(path: &str, index: usize, case: &Case) -> Result<(), String> {
     for output in &case.outputs {
         match output {
             Quantity::Cl => println!("  CL = {:.4}", solution.cl),
+            Quantity::Cd => {
+                if let Some(cd) = solution.cd {
+                    println!("  CD = {cd:.4} (from shock waves only; friction is not included)");
+                }
+            }
             Quantity::Cp => {
                 let suffix = if index == 0 {
                     String::new()

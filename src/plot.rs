@@ -22,7 +22,7 @@ const GRID: &str = "#e6e6e6";
 /// upper surface of a lifting wing appears above the lower one.
 pub fn pressure_svg(case: &Case, solution: &Solution) -> String {
     let (lower, upper) = solution.pressure.split_at(solution.pressure.len() / 2);
-    let outline = case.airfoil.outline(100);
+    let outline = case.airfoil.outline();
 
     let values = || solution.pressure.iter().map(|p| p.cp);
     let step = tick_step(values().fold(f64::MIN, f64::max) - values().fold(f64::MAX, f64::min));
@@ -38,6 +38,10 @@ pub fn pressure_svg(case: &Case, solution: &Solution) -> String {
     let wing_y = BOTTOM + 72.0 + highest * (RIGHT - LEFT);
     let height = wing_y - lowest * (RIGHT - LEFT) + 24.0;
 
+    let drag = solution
+        .cd
+        .map_or(String::new(), |cd| format!(", shock drag {cd:.3}"));
+
     let mut svg = String::new();
     let mut add = |line: String| {
         svg.push_str(&line);
@@ -52,7 +56,7 @@ pub fn pressure_svg(case: &Case, solution: &Solution) -> String {
         case.airfoil
     ));
     add(format!(
-        r#"<text x="{LEFT}" y="54" fill="{MUTED}">Mach {}, angle of attack {}°, lift coefficient {:.3}. Higher on the chart means lower pressure.</text>"#,
+        r#"<text x="{LEFT}" y="54" fill="{MUTED}">Mach {}, angle of attack {}°, lift coefficient {:.3}{drag}. Higher on the chart means lower pressure.</text>"#,
         case.mach,
         tidy(case.alpha.to_degrees()),
         solution.cl
@@ -117,12 +121,13 @@ pub fn pressure_svg(case: &Case, solution: &Solution) -> String {
     }
 
     // Name each curve directly: one label above the pair, one below it.
+    // The white edge keeps grid lines from running through the words.
     let (upper_cp, lower_cp) = (cp_near(upper, 0.3), cp_near(lower, 0.3));
     let above = upper_cp <= lower_cp;
     for (cp, label, is_above) in [(upper_cp, "Upper", above), (lower_cp, "Lower", !above)] {
         let y = py(cp) + if is_above { -12.0 } else { 22.0 };
         add(format!(
-            r#"<text x="{:.1}" y="{y:.1}" fill="{INK}">{label}</text>"#,
+            r#"<text x="{:.1}" y="{y:.1}" fill="{INK}" stroke="white" stroke-width="5" stroke-linejoin="round" paint-order="stroke">{label}</text>"#,
             px(0.3)
         ));
     }
