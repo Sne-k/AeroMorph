@@ -134,8 +134,8 @@ details p { margin: 6px 0; max-width: 75ch; }
     <section class="card"><h2>Lift against drag</h2><div data-chart="polar"></div></section>
     <section class="card"><h2>Lift-to-drag ratio against angle</h2><div data-chart="ratio"></div></section>
     <details><summary>How far to trust this</summary>
-      <p>Lift comes from a panel method, less an estimate of what the slowed air near the skin costs. It is still slightly high, and keeps rising where a real wing stalls. The pressure chart leaves that loss out. Drag is an estimate of skin friction. It is good to roughly 10% at high Reynolds numbers and tends to read too high below about 1,000,000. Below 500,000 real airfoils can behave quite differently.</p>
-      <p>Drag lines stop where the air would lift off the surface, which is a sign that stall is near.</p></details>
+      <p>Lift comes from a panel method, less an estimate of what the slowed air near the skin costs. It is still slightly high, and keeps rising where a real wing stalls. The pressure chart leaves that loss out. Drag is an estimate of skin friction. It is good to roughly 10% at high Reynolds numbers and tends to read too high around 1,000,000. Below that, the smooth air lifts off and usually settles again further back, which adds drag. This is included, and the drag differs from XFOIL, a well-known airfoil program, by about 10% on average down to 100,000 and 15% at 70,000, the lowest possible. Strongly curved airfoils can be far worse below 200,000.</p>
+      <p>Drag lines stop where the air would lift off the surface for good. At high Reynolds numbers that is a sign that stall is near. At low ones it can happen at any angle, so lines can have gaps.</p></details>
   </div>
 </main>
 
@@ -221,7 +221,7 @@ details p { margin: 6px 0; max-width: 75ch; }
     <section class="card"><h2>Lift against total drag</h2><div data-chart="polar"></div></section>
     <section class="card"><h2>Lift-to-drag ratio against angle</h2><div data-chart="ratio"></div></section>
     <details><summary>How far to trust this</summary>
-      <p>Lift and wake drag come from a vortex lattice method, which treats the wing, tail and fin as thin sheets and includes the air the wing pushes down onto the tail. Friction is estimated strip by strip from the airfoils. A body, gaps and propeller are left out and would add drag. Stall is not modelled, so drag lines stop where part of the plane is close to it.</p>
+      <p>Lift and wake drag come from a vortex lattice method, which treats the wing, tail and fin as thin sheets and includes the air the wing pushes down onto the tail. Friction is estimated strip by strip from the airfoils. A body, gaps and propeller are left out and would add drag. Stall is not modelled, so drag lines stop where part of the plane is close to it. On small, slow planes they also stop where the air lifts off more than a fifth of the plane's area without settling again.</p>
       <p>The neutral point is where the balance point would make the plane neither stable nor unstable, measured back from the front of the wing in the middle. The margin is how far ahead of it the balance point is, in percent of the wing's mean chord. A real body usually moves the neutral point forward, so leave some room.</p>
       <p>The sideways numbers say how strongly the plane is turned and rolled at the moment it starts to slip, with the balance point level with the middle of the wing. They do not say how the motion goes on: it may still rock from side to side, or slowly tighten into a turn. That depends on how fast it turns and rolls and on how its weight is spread out, which is not calculated. A real body usually makes a plane point into the wind less strongly.</p></details>
   </div>

@@ -68,7 +68,7 @@ fn whole_input_range_is_safe() {
     for code in ["0005", "0030", "2412", "4415", "9130", "9930", "1905"] {
         let shape = Naca4::from_code(code).expect("valid code");
         let wing = prepare(&shape).expect("should solve");
-        for reynolds in [1e5, 1e6, 3e7] {
+        for reynolds in [4e4, 7e4, 2e5, 7e5, 1e6, 3e7] {
             for degrees in -20..=20 {
                 let alpha = f64::from(degrees).to_radians();
                 if let Some(cd) = analyze(&wing, alpha, reynolds).cd {
@@ -79,6 +79,45 @@ fn whole_input_range_is_safe() {
                 }
             }
         }
+    }
+}
+
+/// XFOIL's drag for the same lift. None of these airfoils were used to set up the method.
+#[test]
+fn small_wings_drag_about_as_much_as_xfoil_says() {
+    for (code, reynolds, cl, xfoil) in [
+        ("4412", 1e5, 0.874, 0.0196),
+        ("3412", 1e5, 0.708, 0.0172),
+        ("0009", 2e5, 0.367, 0.0089),
+        ("1412", 2e5, 0.601, 0.0110),
+    ] {
+        let wing = prepare(&Naca4::from_code(code).expect("code")).expect("wing");
+        let alpha = wing.angle_for_lift(cl).expect("angle");
+        let cd = analyze(&wing, alpha, reynolds).cd.expect("has drag");
+        assert!(
+            (cd / xfoil - 1.0).abs() < 0.12,
+            "{code} at {reynolds}: {cd} against {xfoil}"
+        );
+    }
+}
+
+/// The air does not settle again on a slow thick wing, so its drag is not known.
+#[test]
+fn drag_is_withheld_if_the_air_never_settles() {
+    let result = run("0015", 0.0, 7e4);
+    assert_eq!(result.cd, None);
+    assert!(result.rough_cd.is_some());
+    let (side, x) = result.open_bubble().expect("open bubble");
+    assert_eq!(side, "upper");
+    assert!((0.4..0.7).contains(&x), "{x}");
+}
+
+/// Bubbles fade out below a Reynolds number of a million instead of vanishing at once.
+#[test]
+fn drag_does_not_jump_where_bubbles_stop_counting() {
+    for degrees in [0.0, 3.0, 6.0] {
+        let (below, above) = (cd("2412", degrees, 9.99e5), cd("2412", degrees, 1e6));
+        assert!((below / above - 1.0).abs() < 0.01, "{below} and {above}");
     }
 }
 
@@ -121,7 +160,7 @@ fn slowed_air_costs_lift() {
 fn coupled_lift_stays_sensible() {
     for code in ["0005", "0030", "4415", "9130", "9930"] {
         let wing = prepare(&Naca4::from_code(code).expect("code")).expect("wing");
-        for reynolds in [1e5, 1e6, 3e7] {
+        for reynolds in [7e4, 2e5, 1e6, 3e7] {
             for degrees in (-20..=20).step_by(2) {
                 let alpha = f64::from(degrees).to_radians();
                 for trip in [None, Some(0.05)] {

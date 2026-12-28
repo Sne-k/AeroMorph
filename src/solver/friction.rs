@@ -3,12 +3,15 @@
 //! The panel method gives the air speed just outside that layer. From the point where
 //! the air splits, the layer is followed along each surface: first smooth (Thwaites),
 //! then turbulent (Head) once Michel's rule says it has tripped or the smooth layer
-//! lifts off. Squire and Young's formula turns its thickness at the back into drag.
+//! lifts off. On small, slow wings it lifts off over a bubble first, see `bubble`.
+//! Squire and Young's formula turns its thickness at the back into drag.
 //!
 //! The layer also pushes the outer flow off the skin, more on top than below, as if the
 //! wing were bent a little flatter. [`analyze_coupled`] works out the lift that costs.
-//! Nothing can be said once the turbulent layer lifts off well before the back.
+//! Nothing can be said once the turbulent layer lifts off well before the back, or if
+//! the smooth one does and never settles again.
 
+use super::bubble;
 use super::panel::{BENDS, Wing, bend_places};
 use crate::geometry::Point;
 
@@ -17,6 +20,14 @@ use crate::geometry::Point;
 const LAST_X: f64 = 0.97;
 /// Lift-off behind this point barely changes the drag.
 const HARMLESS_SEPARATION_X: f64 = 0.9;
+/// The same at low Reynolds numbers. The thick layer there softens the rise in pressure,
+/// which this method does not see, so real layers hold on longer than it says.
+const HARMLESS_SLOW_SEPARATION_X: f64 = 0.8;
+/// A smooth layer that lifts off behind the first and never settles again does little harm
+/// if the air above it is not much faster at the back than it would be otherwise.
+/// In other cases the drag comes out much too low.
+const HARMLESS_OPEN_BUBBLE_X: f64 = 0.6;
+const HARMLESS_OPEN_BUBBLE_SPEED: f64 = 1.12;
 /// The shape factor at which a turbulent layer lifts off.
 const SEPARATED_H: f64 = 2.4;
 
@@ -35,6 +46,9 @@ const MAX_LOSS: f64 = 0.4;
 pub struct Friction {
     /// `None` if the air lifts off the wing too early for a sensible answer.
     pub cd: Option<f64>,
+    /// The same, but also given where the smooth layer lifts off and never settles again.
+    /// It is often a quarter too low there, or more.
+    pub rough_cd: Option<f64>,
     /// Lift coefficient if air could not be compressed.
     pub cl: f64,
     pub upper: Side,
@@ -48,6 +62,8 @@ pub struct Side {
     pub transition: f64,
     /// Where the turbulent layer lifts off, if it does.
     pub separation: Option<f64>,
+    /// Where the smooth layer lifts off, if it never settles again and that does harm.
+    pub open_bubble: Option<f64>,
     drag: f64,
     /// Position, and how far the slowed air pushes the outer flow off the surface,
     /// up to where the layer lifts off.
@@ -74,8 +90,8 @@ pub struct Station {
 
 pub fn analyze(wing: &Wing, alpha: f64, reynolds: f64) -> Friction {
     let still = [0.0; BENDS];
-    let (upper, lower, cl) = layers(wing, alpha, reynolds, None, &still);
-    Friction::new(upper, lower, cl)
+    let (upper, lower, cl) = layers(wing, alpha, reynolds, None, &still, true);
+    Friction::new(upper, lower, cl, reynolds)
 }
 
 /// Like [`analyze`], but includes the lift lost to the slowed air. With `trip`, the layer
@@ -84,7 +100,7 @@ pub fn analyze(wing: &Wing, alpha: f64, reynolds: f64) -> Friction {
 pub fn analyze_coupled(wing: &Wing, alpha: f64, reynolds: f64, trip: Option<f64>) -> Friction {
     let surfaces = Surfaces::new(wing.outline());
     let mut bends = [0.0; BENDS];
-    let (mut upper, mut lower, mut cl) = layers(wing, alpha, reynolds, trip, &bends);
+    let (mut upper, mut lower, mut cl) = layers(wing, alpha, reynolds, trip, &bends, false);
     // The layer bends the flow and the flow shapes the layer, so go back and forth
     // until they agree, in smaller steps if they take long.
     for round in 0..ROUNDS {
@@ -95,11 +111,11 @@ pub fn analyze_coupled(wing: &Wing, alpha: f64, reynolds: f64, trip: Option<f64>
             let target = (BENDING * (above[i] - below[i])).clamp(-MAX_BEND, MAX_BEND);
             *bend += step * (target - *bend);
         }
-        let next = layers(wing, alpha, reynolds, trip, &bends);
+        let next = layers(wing, alpha, reynolds, trip, &bends, false);
         if !(next.2.is_finite() && (next.0.drag + next.1.drag).is_finite()) {
             // Keep the last sensible answer, but do not vouch for its drag.
-            let mut result = Friction::new(upper, lower, cl);
-            result.cd = None;
+            let mut result = Friction::new(upper, lower, cl, reynolds);
+            (result.cd, result.rough_cd) = (None, None);
             return result;
         }
         let change = (next.2 - cl).abs();
@@ -108,9 +124,12 @@ pub fn analyze_coupled(wing: &Wing, alpha: f64, reynolds: f64, trip: Option<f64>
             break;
         }
     }
-    let mut result = Friction::new(upper, lower, cl);
+    // Bubbles add drag. They are left out above, because how a bubble pushes the flow away
+    // is only roughly known, and counting it made lift worse against wind tunnels.
+    let (upper, lower, cl) = layers(wing, alpha, reynolds, trip, &bends, true);
+    let mut result = Friction::new(upper, lower, cl, reynolds);
     if (wing.solve_incompressible(alpha).cl - cl).abs() > MAX_LOSS {
-        result.cd = None;
+        (result.cd, result.rough_cd) = (None, None);
     }
     result
 }
@@ -122,25 +141,40 @@ fn layers(
     reynolds: f64,
     trip: Option<f64>,
     bends: &[f64; BENDS],
+    bubbles: bool,
 ) -> (Side, Side, f64) {
     let (speeds, cl) = wing.bent(alpha, bends);
     let (upper, lower) = stations(wing.outline(), &speeds);
     (
-        follow_tripped(&upper, reynolds, trip),
-        follow_tripped(&lower, reynolds, trip),
+        follow_tripped(&upper, reynolds, trip, bubbles),
+        follow_tripped(&lower, reynolds, trip, bubbles),
         cl,
     )
 }
 
 impl Friction {
-    fn new(upper: Side, lower: Side, cl: f64) -> Self {
-        let lifts_off = |side: &Side| side.separation.is_some_and(|x| x < HARMLESS_SEPARATION_X);
+    fn new(upper: Side, lower: Side, cl: f64, reynolds: f64) -> Self {
+        let harmless = HARMLESS_SEPARATION_X
+            + bubble::weight(reynolds) * (HARMLESS_SLOW_SEPARATION_X - HARMLESS_SEPARATION_X);
+        let sides = [&upper, &lower];
+        let stalls = sides
+            .iter()
+            .any(|side| side.separation.is_some_and(|x| x < harmless));
+        let open = sides.iter().any(|side| side.open_bubble.is_some());
+        let rough_cd = (!stalls).then_some(upper.drag + lower.drag);
         Self {
             cl,
-            cd: (!lifts_off(&upper) && !lifts_off(&lower)).then_some(upper.drag + lower.drag),
+            cd: rough_cd.filter(|_| !open),
+            rough_cd,
             upper,
             lower,
         }
+    }
+
+    /// The surface where the smooth layer lifts off without settling again, and where.
+    pub fn open_bubble(&self) -> Option<(&'static str, f64)> {
+        let on = |name, side: &Side| side.open_bubble.map(|x| (name, x));
+        on("upper", &self.upper).or_else(|| on("lower", &self.lower))
     }
 }
 
@@ -242,10 +276,10 @@ fn stations(outline: &[Point], speeds: &[f64]) -> (Vec<Station>, Vec<Station>) {
 /// Follows the layer along one surface. Speeds are relative to the oncoming air
 /// and lengths to the chord.
 pub fn follow(stations: &[Station], reynolds: f64) -> Side {
-    follow_tripped(stations, reynolds, None)
+    follow_tripped(stations, reynolds, None, true)
 }
 
-fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Side {
+fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>, bubbles: bool) -> Side {
     // Going round the nose, x can fall before it rises, so look from the back.
     let end = stations
         .iter()
@@ -263,6 +297,8 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
     let mut shape = 2.6;
     // How close the layer is to turning turbulent: it does when this reaches zero.
     let (mut margin, mut start) = (-1.0, None);
+    // How far ripples have grown, and whether the layer lifts off before they break up.
+    let (mut ripples, mut lifts_off) = (0.0, false);
     let mut displacement = Vec::with_capacity(stations.len());
     for (i, p) in stations.iter().enumerate() {
         if i > 0 {
@@ -283,11 +319,13 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
         let limit = 1.174 * (1.0 + 22_400.0 / along) * along.powf(0.46);
         let margin_before = margin;
         margin = (across / limit).max(steepness / -0.09) - 1.0;
+        lifts_off = steepness / -0.09 >= across / limit;
         // Going round the nose does not count; the layer has to be heading back.
         if let Some(trip) = trip
             && i > 0
             && p.x > stations[i - 1].x
         {
+            lifts_off &= margin >= p.x / trip - 1.0;
             margin = margin.max(p.x / trip - 1.0);
         }
         if margin >= 0.0 {
@@ -305,22 +343,53 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
             start = Some((place, i));
             break;
         }
+        if i > 0 {
+            ripples += bubble::ripple_growth(shape, across) * (p.s - stations[i - 1].s) / theta;
+        }
         displacement.push([p.x, theta * shape]);
     }
     let last = stations[stations.len() - 1];
-    let Some((place, next)) = start else {
+    let Some((mut place, mut next)) = start else {
         return Side {
             transition: 1.0,
             separation: None,
+            open_bubble: None,
             drag: squire_young(theta, shape, last.speed),
             displacement,
             last_shape: shape,
         };
     };
 
-    // Turbulent part.
-    let transition = place.x;
+    let mut transition = place.x;
     shape = 1.4;
+    if bubbles && lifts_off && bubble::weight(reynolds) > 0.0 {
+        let bubble = bubble::follow(
+            &stations[next..],
+            place,
+            theta,
+            ripples,
+            reynolds,
+            trip,
+            &mut displacement,
+        );
+        (transition, theta, shape) = (bubble.transition, bubble.theta, bubble.shape);
+        let Some((end, after)) = bubble.end else {
+            let harmful = place.x < HARMLESS_OPEN_BUBBLE_X
+                || bubble.speed > HARMLESS_OPEN_BUBBLE_SPEED * last.speed;
+            return Side {
+                transition,
+                separation: None,
+                open_bubble: harmful.then_some(place.x),
+                // Squire and Young again, for the large shape factor of a lifted layer.
+                drag: 2.0 * theta * bubble.speed.powf(0.5 * (shape + 5.0)),
+                displacement,
+                last_shape: shape,
+            };
+        };
+        (place, next) = (end, next + after);
+    }
+
+    // Turbulent part.
     let mut entrained = theta * entrainment_shape(shape) * place.speed;
     let mut a = place;
     for &b in &stations[next..] {
@@ -355,6 +424,7 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
                     return Side {
                         transition,
                         separation: Some(a.x),
+                        open_bubble: None,
                         drag: squire_young(theta, shape, a.speed),
                         displacement,
                         last_shape: shape,
@@ -368,6 +438,7 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
     Side {
         transition,
         separation: None,
+        open_bubble: None,
         drag: squire_young(theta, shape, last.speed),
         displacement,
         last_shape: shape,

@@ -187,7 +187,10 @@ The app uses the same panel method and adds two more:
 
 - **Friction drag:** the thin layer of slowed air is followed along the surface with
   Thwaites' method, Michel's transition rule and Head's method, and the
-  Squire-Young formula turns the result into drag. In the Airfoil tab and in Improve,
+  Squire-Young formula turns the result into drag. On small, slow wings the smooth
+  layer lifts off, turns turbulent in mid-air and usually settles again. This bubble
+  adds drag, and is followed with the momentum and energy equations and the growth of
+  the ripples that break the smooth layer up (Drela and Giles). In the Airfoil tab and in Improve,
   the layer also bends the flow, which costs some lift.
 - **3D planes:** a vortex lattice of 8 by 24 cells on each half of the wing and 8 by
   12 on each half of the tail, solved together so that the tail feels the air the
@@ -247,8 +250,7 @@ gave a drag between -0.0001 and 0.0003 instead of 0, so CD has three decimals.
 
 The friction estimate matches the exact flat-plate solution to within 1.5%, and gives
 a drag of 0.0060 for a NACA 0012 at a Reynolds number of six million, where wind
-tunnels measure about 0.0058. It is less certain at low Reynolds numbers, especially
-below 500,000. The 3D wing solver is tested against slender-wing theory, and is
+tunnels measure about 0.0058. The 3D wing solver is tested against slender-wing theory, and is
 within 8% of lifting-line theory for lift and 6% for wake drag. The moment of a curved
 airfoil is within 6% of thin airfoil theory, and the air pushed down onto a distant
 tail is within 4% of a separate calculation. Refining the grid moves the neutral
@@ -266,6 +268,43 @@ longer wings, where this roll is small, the two drift apart: at 10 it is 0.036 a
 0.025 per unit of lift coefficient. The yaw of the wing itself is about twice what a
 simple formula gives. In the examples it is 0.003 to 0.006, against 0.06 to 0.09 from
 the fin.
+
+Drag at low Reynolds numbers was compared with XFOIL at equal lift, from -5 to 12 degrees.
+A handful of numbers were set with nine airfoils, including when to give no drag. These are
+the results for 19 others, leaving out angles where XFOIL shows stall. The last column is
+for the same cases as the first:
+
+| Reynolds number | Average error | 9 in 10 within | Drag given for | Average error without bubbles |
+|---|---|---|---|---|
+| 500,000 | 10% | 23% | 98% of cases | 15% |
+| 200,000 | 7% | 18% | 93% | 13% |
+| 100,000 | 11% | 24% | 69% | 14% |
+| 70,000 | 14% | 28% | 51% | 16% |
+
+XFOIL is a calculation too. The next table is for wind tunnel measurements of four airfoils
+(E387, SD7062, RG15 and SG6043) from the
+[UIUC Low-Speed Airfoil Tests](https://m-selig.ae.illinois.edu/pd.html), volumes 1, 3 and 4.
+They were not used while the method was made. The errors are for the Airfoil tab at the same
+angle:
+
+| Reynolds number | Drag given for | Average error | Too high or low on average | Worst |
+|---|---|---|---|---|
+| 300,000 to 500,000 | 46 of 46 | 6% | 3% too low | 19% |
+| 200,000 | 22 of 24 | 9% | 4% too low | 34% |
+| 100,000 | 15 of 24 | 21% | 14% too low | 55% |
+| 60,000 | 3 of 9 | 29% | too few to say | 42% |
+
+So at 100,000 and below, treat drag as a rough guide: real drag is usually higher. The error
+in lift there is about 0.1. For a tripped NACA 0012 at 6,000,000 (Ladson, NASA TM-4074, 1988, from
+NASA's [Turbulence Modeling Resource](https://tmbwg.github.io/turbmodels/naca0012_val.html)),
+drag is within 2% on average from 0 to 12 degrees, and lift within 0.023.
+
+Near stall, drag is often much too low, more so on planes than in the Airfoil tab. At 100,000
+and below, results for strongly curved airfoils such as the E423, S1223 or NACA 6412 can be
+badly wrong: the air may lift off for good where AeroMorph says it settles.
+
+From a Reynolds number of 1,000,000 up, bubbles are not counted, because the method was
+matched to XFOIL without them.
 
 The loss of lift to the slowed air was set by comparison with XFOIL, which AeroMorph
 itself does not use, on half of 30 airfoils and checked on the other half. It removes more
@@ -295,8 +334,10 @@ lower. Morphing says nothing about how to build a wing that bends, or the force 
 - Where the tail touches the fin, the help it gives the fin is slightly underestimated,
   by roughly 5 to 10% of the fin's push. The balance point is taken to be level with the middle
   of the wing.
-- Drag needs a Reynolds number of at least 100,000 on every part, which rules out many
-  small model planes. Their lift, balance and stability are still shown.
+- Drag needs a Reynolds number of at least 70,000, or 40,000 on small parts such as the
+  tail of a model (about 70,000 × speed in m/s × chord in m). It is also withheld where
+  the air lifts off for good on more than a fifth of the plane's area, which is common
+  on small, slow planes. Their lift, balance and stability are still shown.
 
 NACA shapes saved to files and loaded again give the same lift as their codes to
 within 0.002. Drag is usually within 2%, and 6% at worst.
