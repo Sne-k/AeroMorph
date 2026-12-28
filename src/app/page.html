@@ -42,6 +42,8 @@ label.check { display: flex; align-items: center; gap: 7px; margin: 6px 0; }
 .verdict strong { display: block; font-size: 16px; }
 .card h3 { font-size: 12.5px; font-weight: 500; color: var(--muted); margin: 14px 0 8px; }
 label.row input { width: 92px; text-align: right; }
+label.row input.long { width: 150px; text-align: left; }
+select { font: inherit; background: var(--page); color: var(--accent); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; }
 input[type=range] { width: 100%; padding: 0; accent-color: var(--accent); }
 .foil { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
 .foil input { flex: 1; min-width: 0; }
@@ -125,6 +127,14 @@ details p { margin: 6px 0; max-width: 75ch; }
 <main id="wing" role="tabpanel" aria-labelledby="tab-wing" hidden>
   <form>
     <fieldset>
+      <legend>Plane</legend>
+      <label class="row">Name <input name="title" class="long" value="My plane" maxlength="60"></label>
+      <div class="actions"><button type="button" class="small" id="save-plane">Save</button>
+      <button type="button" class="small" id="open-plane">Open</button>
+      <select id="examples" aria-label="Start from an example"><option value="">Examples…</option></select></div>
+      <p class="hint" id="plane-status" role="status"></p>
+    </fieldset>
+    <fieldset>
       <legend>Wing</legend>
       <label class="row" id="wing-code">Airfoil (NACA) <input name="code" value="2412" maxlength="4" inputmode="numeric"></label>
       <div class="foil" id="wing-file" hidden><span class="filename"></span><button type="button" class="small" aria-label="Stop using this file">✕</button></div>
@@ -184,7 +194,7 @@ details p { margin: 6px 0; max-width: 75ch; }
       <p>The neutral point is where the balance point would make the plane neither stable nor unstable, measured back from the front of the wing in the middle. The margin is how far ahead of it the balance point is, in percent of the wing's mean chord. A real body usually moves the neutral point forward, so leave some room. Only nose-up and nose-down stability is checked, not turning or rolling.</p></details>
   </div>
 </main>
-<input type="file" id="picker" accept=".dat,.txt,.csv,.cor,text/plain" hidden>
+<input type="file" id="picker" hidden>
 <div id="tip" hidden></div>
 
 <script>
@@ -289,23 +299,25 @@ function live(panel, update) {
 const done = (panel, notes) => { $(".message", panel).textContent = notes; $(".results", panel).style.opacity = 1; };
 
 // ---- airfoil files
-// Lets the user pick a file, checks that it works, and hands it on.
 const picker = $("#picker");
-function openFile(panel, use) {
-  picker.value = "";
+// Lets the user pick a file and hands it on. Anything wrong is shown on the panel.
+function pickFile(panel, types, limit, use) {
+  picker.value = ""; picker.accept = types;
   picker.onchange = async () => {
     const chosen = picker.files[0];
     if (!chosen) return;
     try {
-      if (chosen.size > 300000) throw Error("this file is too large to be an airfoil");
+      if (chosen.size > limit) throw Error("this file is too large");
       const file = { label: chosen.name, text: await chosen.text() };
       if (!file.text.trim()) throw Error("this file is empty");
-      await ask("airfoil", { re: 1e6, mach: 0, alpha: 0 }, file);
-      use(file);
+      await use(file);
     } catch (e) { $(".message", panel).textContent = `${chosen.name}: ${e.message}`; }
   };
   picker.click();
 }
+const checkAirfoil = file => ask("airfoil", { re: 1e6, mach: 0, alpha: 0 }, file);
+const AIRFOIL_BYTES = 300000;
+const openFile = (panel, use) => pickFile(panel, ".dat,.txt,.csv,.cor,text/plain", AIRFOIL_BYTES, async file => { await checkAirfoil(file); use(file); });
 
 // ---- airfoil tab
 const foilPanel = $("#foil");
@@ -354,6 +366,7 @@ const wingPanel = $("#wing"), canvas = $("canvas");
 let wing = null, wingFile = null, turn = 0.5, tilt = -0.5;
 const wings = live(wingPanel, async isLatest => {
   const input = Object.fromEntries(new FormData($("form", wingPanel)));
+  delete input.title;
   const a = await ask("wing", { ...input, code: wingFile ? "" : input.code.trim() }, wingFile);
   if (!isLatest()) return;
   const alpha = +input.alpha, cd = a.frictionCd == null ? null : a.frictionCd + a.inducedCd;
@@ -415,8 +428,79 @@ function useWingFile(file) {
   $("#wing-file .filename").textContent = $("#wing-file .filename").title = file ? file.label : "";
   wings.later();
 }
-$("#open-wing").onclick = () => openFile(wingPanel, useWingFile);
-$("#wing-file button").onclick = () => useWingFile(null);
+$("#open-wing").onclick = () => openFile(wingPanel, file => { useWingFile(file); changed(); });
+$("#wing-file button").onclick = () => { useWingFile(null); changed(); };
+
+// ---- saving and opening planes
+const planeForm = $("form", wingPanel), planeInputs = [...planeForm.elements].filter(i => i.name && !["title", "tail"].includes(i.name));
+const isCode = input => input.name.endsWith("code");
+const planeStatus = text => { $("#plane-status").textContent = text; };
+let unsaved = false;
+function changed() { unsaved = true; planeStatus("Not saved yet."); }
+planeForm.addEventListener("input", e => { if (e.target.id !== "examples") changed(); });
+addEventListener("beforeunload", e => { if (unsaved) e.preventDefault(); });
+
+function readPlane() {
+  const values = {};
+  for (const i of planeInputs) {
+    if (!isCode(i) && !(i.value.trim() && Number.isFinite(+i.value))) throw Error(`"${i.closest("label").firstChild.textContent.trim()}" is not a number`);
+    values[i.name] = isCode(i) ? i.value.trim() : +i.value;
+  }
+  return { format: "AeroMorph plane", version: 1, title: planeForm.elements.title.value.trim() || "My plane", tail: planeForm.elements.tail.checked, values, airfoil: wingFile };
+}
+// Checks everything first, so that a damaged file never leaves half a plane behind.
+async function usePlane(plane, status) {
+  if (!plane || plane.format !== "AeroMorph plane") throw Error("this is not a plane saved by AeroMorph");
+  if (plane.version !== 1) throw Error("this plane was saved by a newer version of AeroMorph");
+  const { title, tail, values, airfoil } = plane;
+  if (typeof title !== "string" || typeof tail !== "boolean" || !values || typeof values !== "object") throw Error("this plane file is damaged");
+  for (const i of planeInputs) {
+    const v = values[i.name], name = `${i.closest("fieldset").querySelector("legend").textContent}, ${i.closest("label").firstChild.textContent.trim()}`;
+    if (typeof v !== (isCode(i) ? "string" : "number")) throw Error(`this plane file is damaged ("${name}" is missing or wrong)`);
+    if (!isCode(i) && (v < +i.min || v > +i.max)) throw Error(`"${name}" must be from ${i.min} to ${i.max}`);
+    if (isCode(i) && !/^[0-9]{0,4}$/.test(v)) throw Error(`"${name}" must be four digits`);
+  }
+  if (airfoil) {
+    if (typeof airfoil.label !== "string" || typeof airfoil.text !== "string" || !airfoil.text.trim() || airfoil.text.length > AIRFOIL_BYTES) throw Error("the airfoil in this plane file is damaged");
+    await checkAirfoil(airfoil);
+  }
+  if (unsaved && !confirm("Your current plane is not saved. Replace it?")) return;
+  for (const i of planeInputs) i.value = values[i.name];
+  planeForm.elements.title.value = title.slice(0, 60);
+  planeForm.elements.tail.checked = tail; $("#tail-fields").hidden = !tail;
+  $("input[type=range]", planeForm).value = values.alpha;
+  useWingFile(airfoil ? { label: airfoil.label, text: airfoil.text } : null);
+  unsaved = false; planeStatus(status);
+}
+$("#save-plane").onclick = async () => {
+  try {
+    const plane = readPlane(), text = JSON.stringify(plane, null, 2) + "\n";
+    const name = (plane.title.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "plane") + ".json";
+    if (window.showSaveFilePicker) {
+      const target = await showSaveFilePicker({ suggestedName: name, types: [{ description: "AeroMorph plane", accept: { "application/json": [".json"] } }] });
+      const out = await target.createWritable(); await out.write(text); await out.close();
+      planeStatus(`Saved as ${target.name}.`);
+    } else {
+      const link = document.createElement("a"), address = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+      link.href = address; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(address), 10000);
+      planeStatus(`Saved as ${name} in your downloads folder.`);
+    }
+    unsaved = false;
+  } catch (e) { if (e.name !== "AbortError") planeStatus(`Not saved: ${e.message}`); }
+};
+$("#open-plane").onclick = () => pickFile(wingPanel, ".json,application/json", 2 * AIRFOIL_BYTES + 10000, file => {
+  let plane;
+  try { plane = JSON.parse(file.text); } catch { throw Error("this is not a plane saved by AeroMorph"); }
+  return usePlane(plane, `Opened ${file.label}.`);
+});
+ask("examples", {}).then(examples => {
+  const list = $("#examples");
+  examples.forEach((plane, i) => list.add(new Option(plane.title, i)));
+  list.onchange = async () => {
+    const plane = examples[list.value]; list.value = "";
+    try { await usePlane(plane, `Started from the example "${plane.title}".`); } catch (e) { planeStatus(e.message); }
+  };
+}).catch(() => { $("#examples").hidden = true; });
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
 // One hue, from faint to strong.

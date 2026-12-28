@@ -54,6 +54,17 @@ impl Shape {
     }
 }
 
+/// Ready-made planes, in the same format the page saves.
+const EXAMPLES: [&str; 3] = [
+    include_str!("../../planes/trainer.json"),
+    include_str!("../../planes/glider.json"),
+    include_str!("../../planes/model.json"),
+];
+
+pub fn examples() -> String {
+    list(EXAMPLES.iter().map(|plane| plane.to_string()))
+}
+
 struct Query<'a>(&'a str);
 
 impl Query<'_> {
@@ -473,5 +484,34 @@ mod tests {
         // A tail makes the same balance point safe.
         let json = wing(&format!("{WING}{TAIL}").replace("cg=0.3", "cg=0.6"), "").expect("works");
         assert!(field(&json, "margin") > 0.0);
+    }
+
+    #[test]
+    fn example_planes_fly_well() {
+        for plane in EXAMPLES {
+            let (_, values) = plane.split_once("\"values\": {").expect("values");
+            let (values, _) = values.split_once('}').expect("end of values");
+            let query: String = values
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '"')
+                .map(|c| match c {
+                    ':' => '=',
+                    ',' => '&',
+                    c => c,
+                })
+                .collect();
+            let json = wing(&format!("tail=on&{query}"), "").expect("should work");
+            assert!((0.05..0.4).contains(&field(&json, "margin")), "{plane}");
+            let steady = &json[json.find("\"steady\":").expect("steady")..];
+            assert!(field(steady, "cl") / field(steady, "cd") > 15.0, "{plane}");
+            // The plane opens close to its steady flight.
+            let mass = Query(&query)
+                .number("mass", "Weight", 0.0, 1e6)
+                .expect("mass");
+            assert!(
+                (field(&json, "kilograms") / mass - 1.0).abs() < 0.05,
+                "{plane}"
+            );
+        }
     }
 }

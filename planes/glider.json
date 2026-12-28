@@ -1,0 +1,28 @@
+{
+  "format": "AeroMorph plane",
+  "version": 1,
+  "title": "Glider",
+  "tail": true,
+  "values": {
+    "code": "4415",
+    "span": 15,
+    "root": 0.9,
+    "tip": 0.4,
+    "sweep": 1,
+    "dihedral": 3,
+    "twist": -2,
+    "tcode": "0009",
+    "tspan": 2.8,
+    "troot": 0.55,
+    "ttip": 0.4,
+    "tsweep": 5,
+    "tback": 4.2,
+    "theight": 1,
+    "tangle": -1.5,
+    "cg": 0.42,
+    "mass": 330,
+    "speed": 24.6,
+    "alpha": 5.5
+  },
+  "airfoil": null
+}

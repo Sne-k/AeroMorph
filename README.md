@@ -97,6 +97,10 @@ cargo run -- run compare.aero
   point (centre of gravity) and the weight. Shows whether the plane is stable, the
   speed and angle at which it flies by itself, how well it glides, and a 3D view.
 
+Save keeps a plane as a small file, including any airfoil file it uses, and Open brings
+it back. The Examples menu has a two-seat trainer, a glider and a model plane to start
+from; they are the files in [`planes`](planes).
+
 Airfoils and wings take a NACA code or an airfoil file: the small text files of coordinates,
 usually ending in `.dat`, that airfoil collections publish. The Selig and Lednicer
 layouts both work. `joukowski.dat` is a sample to try.

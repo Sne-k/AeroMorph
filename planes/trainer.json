@@ -1,0 +1,28 @@
+{
+  "format": "AeroMorph plane",
+  "version": 1,
+  "title": "Two-seat trainer",
+  "tail": true,
+  "values": {
+    "code": "2412",
+    "span": 10.5,
+    "root": 1.6,
+    "tip": 1.2,
+    "sweep": 2,
+    "dihedral": 5,
+    "twist": -2,
+    "tcode": "0009",
+    "tspan": 3.2,
+    "troot": 0.9,
+    "ttip": 0.6,
+    "tsweep": 5,
+    "tback": 5,
+    "theight": 0.2,
+    "tangle": -2,
+    "cg": 0.6,
+    "mass": 750,
+    "speed": 41,
+    "alpha": 5
+  },
+  "airfoil": null
+}
