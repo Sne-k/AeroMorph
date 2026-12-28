@@ -29,8 +29,8 @@
     "fbase": 0.05,
     "cg": 0.13,
     "mass": 3.5,
-    "speed": 15.3,
-    "alpha": 3.7
+    "speed": 16,
+    "alpha": 3.4
   },
   "airfoil": null
 }

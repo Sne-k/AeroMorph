@@ -194,7 +194,10 @@ The app uses the same panel method and adds two more:
   the layer also bends the flow, which costs some lift.
 - **3D planes:** a vortex lattice of 8 by 24 cells on each half of the wing and 8 by
   12 on each half of the tail, solved together so that the tail feels the air the
-  wing pushes down. Friction is added strip by strip from the airfoils.
+  wing pushes down. Each strip lifts like its airfoil does in the Airfoil tab, at the
+  speed flown: thickness adds a little lift, and slowed air takes some away. On full-size
+  planes the two nearly cancel. On small models lift comes out 5 to 10% lower than for thin
+  sheets, so they have to fly a little faster. Friction is added strip by strip.
 - **Slipping sideways:** a fin of 8 by 12 cells joins the lattice, and the change in
   side force, roll and yaw for a small slip is worked out from the opposite changes on
   the two halves. It includes dihedral, sweep, the lift being carried, the wake drifting
@@ -250,7 +253,7 @@ gave a drag between -0.0001 and 0.0003 instead of 0, so CD has three decimals.
 
 The friction estimate matches the exact flat-plate solution to within 1.5%, and gives
 a drag of 0.0060 for a NACA 0012 at a Reynolds number of six million, where wind
-tunnels measure about 0.0058. The 3D wing solver is tested against slender-wing theory, and is
+tunnels measure about 0.0058. The 3D wing solver, with thin sheets, is tested against slender-wing theory, and is
 within 8% of lifting-line theory for lift and 6% for wake drag. The moment of a curved
 airfoil is within 6% of thin airfoil theory, and the air pushed down onto a distant
 tail is within 4% of a separate calculation. Refining the grid moves the neutral

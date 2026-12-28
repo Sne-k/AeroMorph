@@ -22,8 +22,8 @@ use std::f64::consts::PI;
 
 use super::super::panel::solve_linear;
 use super::{
-    CHORDWISE, Cell, Fin, Planform, PreparedWing, SPANWISE, Strip, TAIL_SPANWISE, add,
-    blurred_inverse, core, cross, dot, length, scale, sub,
+    CHORDWISE, Cell, Fin, Planform, PreparedWing, SPANWISE, Section, Strip, TAIL_SPANWISE, add,
+    blurred_inverse, core, cross, dot, length, scale, sub, surfaces,
 };
 
 const FIN_SPANWISE: usize = 12;
@@ -166,7 +166,7 @@ impl PreparedWing {
             add(pushed, drift(to, p))
         };
 
-        let matrix = pieces
+        let mut matrix: Vec<Vec<f64>> = pieces
             .iter()
             .map(|to| {
                 let push = |from: &Piece| {
@@ -176,6 +176,38 @@ impl PreparedWing {
                 pieces.iter().map(push).collect()
             })
             .collect();
+        // Real airfoils answer a slip with a little more or less lift than thin sheets.
+        let mut strips: Vec<(usize, usize, Vec<f64>, Section)> =
+            surfaces(&self.planform, &self.tail, &self.sections)
+                .into_iter()
+                .map(|(start, spanwise, planform, section)| {
+                    let middle = |j: usize| {
+                        let cell = &self.cells[start + j];
+                        0.5 * (cell.inner[1] + cell.outer[1])
+                    };
+                    let chords = (0..spanwise).map(|j| planform.chord(middle(j))).collect();
+                    (start, spanwise, chords, section)
+                })
+                .collect();
+        if let Some(fin) = &self.fin {
+            let start = self.cells.len();
+            let chords = (0..FIN_SPANWISE)
+                .map(|j| {
+                    let piece = &pieces[start + j];
+                    fin.chord(0.5 * (piece.inner[2] + piece.outer[2]) - fin.base)
+                })
+                .collect();
+            strips.push((start, FIN_SPANWISE, chords, self.sections.fin));
+        }
+        for (start, spanwise, chords, section) in strips {
+            for i in 0..CHORDWISE * spanwise {
+                let strip = i % spanwise;
+                for row in 0..CHORDWISE {
+                    matrix[start + i][start + row * spanwise + strip] +=
+                        section.turn(chords[strip]);
+                }
+            }
+        }
         let rhs = pieces
             .iter()
             .map(|to| [to.lean - dot(drift(to.surface, to.control), to.normal)])

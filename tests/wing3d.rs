@@ -3,7 +3,9 @@
 use std::f64::consts::PI;
 
 use aeromorph::geometry::Naca4;
-use aeromorph::solver::wing3d::{Fin, Planform, PreparedWing, Sideways, Tail, WingSolution};
+use aeromorph::solver::wing3d::{
+    Fin, Planform, PreparedWing, Section, Sections, Sideways, Tail, WingSolution, thin_lift,
+};
 
 fn prepare(planform: Planform, code: &str) -> PreparedWing {
     let airfoil = Naca4::from_code(code).expect("valid code");
@@ -586,4 +588,70 @@ fn half_a_plane_gives_the_same_answer_as_a_whole_one() {
         println!("whole {:.5}, half {b:.5}", a / slip);
         assert_within(b, a / slip, 0.01);
     }
+}
+
+#[test]
+fn thin_lift_matches_the_solver_for_a_very_long_wing() {
+    let airfoil = Naca4::from_code("4412").expect("valid code");
+    for degrees in [-2.0, 0.0, 4.0] {
+        let alpha = f64::to_radians(degrees);
+        let expected = thin_lift(|x| airfoil.camber_slope(x), alpha);
+        let actual = prepare(planform(2000.0, 1.0), "4412").solve(alpha).cl;
+        assert!((actual - expected).abs() < 0.015, "{actual} {expected}");
+    }
+}
+
+#[test]
+fn strips_lift_like_the_airfoils_they_are_given() {
+    let real = Section {
+        slope: 0.9,
+        extra: 0.05,
+    };
+    let sections = Sections {
+        wing: real,
+        ..Sections::THIN
+    };
+    let alpha = 4f64.to_radians();
+    let long = prepare(planform(2000.0, 1.0), "0012");
+    let corrected = long.with_sections(sections).expect("should solve");
+    assert_within(
+        corrected.solve(alpha).cl,
+        0.9 * long.solve(alpha).cl + 0.05,
+        0.002,
+    );
+
+    // On an ordinary wing the wake takes part of the change back: by lifting-line theory,
+    // one over the lift slope grows by the same amount for any aspect ratio.
+    let short = prepare(planform(8.0, 0.4), "0012");
+    let sections = Sections {
+        wing: Section { extra: 0.0, ..real },
+        ..Sections::THIN
+    };
+    let slope = |wing: &PreparedWing| wing.solve(0.01).cl / 0.01;
+    let corrected = short.with_sections(sections).expect("should solve");
+    let expected = 1.0 / slope(&short) + (1.0 / 0.9 - 1.0) / (2.0 * PI);
+    assert_within(1.0 / slope(&corrected), expected, 0.005);
+}
+
+#[test]
+fn a_weaker_fin_airfoil_pushes_less_in_a_slip() {
+    let plane = prepare(planform(8.0, 0.6), "0012").with_fin(fin(4.0, 0.0));
+    let weaker = Sections {
+        fin: Section {
+            slope: 0.9,
+            extra: 0.0,
+        },
+        ..Sections::THIN
+    };
+    let weaker = plane.with_sections(weaker).expect("should solve");
+    let push = |plane: &PreparedWing| sideways(plane, 2.0, 0.3).fin.side_force;
+    let share = push(&weaker) / push(&plane);
+    assert!((0.9..0.98).contains(&share), "{share}");
+}
+
+#[test]
+fn fitting_finds_the_line() {
+    let pairs = [0.0, 0.3, 0.5].map(|thin| [thin, 0.95 * thin + 0.02]);
+    let fit = Section::fitted(&pairs);
+    assert!((fit.slope - 0.95).abs() < 1e-12 && (fit.extra - 0.02).abs() < 1e-12);
 }

@@ -5,7 +5,10 @@ use crate::geometry::{Naca4, Point};
 use crate::improve;
 use crate::solver::friction::{self, Friction};
 use crate::solver::panel::{self, PANELS_PER_SIDE};
-use crate::solver::wing3d::{Fin, Planform, PreparedWing, Strip, Tail, WingSolution};
+use crate::solver::wing3d::{
+    self, Fin, Planform, PreparedWing, Section, Sections, Strip, Tail, WingSolution,
+};
+use std::f64::consts::PI;
 
 /// Air at sea level on a standard day.
 const DENSITY: f64 = 1.225; // kg/m3
@@ -271,14 +274,83 @@ fn lift_off_note(friction: &Friction) -> String {
 const MAX_SPEED: f64 = 100.0; // m/s
 
 /// A wing, with a tail and fin if there are any, and everything needed to find its friction.
-struct Plane {
-    prepared: PreparedWing,
-    wing_section: panel::Wing,
-    tail_section: Option<panel::Wing>,
-    fin_section: Option<panel::Wing>,
+/// An airfoil of a plane, and the zero-lift angle of a thin sheet with its camber.
+struct Airfoil {
+    section: panel::Wing,
+    thin_zero: f64,
 }
 
-impl Plane {
+impl Airfoil {
+    fn new(section: panel::Wing, camber_slope: impl Fn(f64) -> f64) -> Self {
+        let thin_zero = -wing3d::thin_lift(camber_slope, 0.0) / (2.0 * PI);
+        Self { section, thin_zero }
+    }
+
+    /// How its lift, including what slowed air costs, compares with the thin sheet's.
+    /// `degrees` are angles above the one without lift.
+    fn real_lift(&self, reynolds: f64, degrees: [f64; 4]) -> Section {
+        let reynolds = reynolds.clamp(*REYNOLDS.start(), *REYNOLDS.end());
+        let pairs = degrees.map(|degrees| {
+            let above = degrees.to_radians();
+            let alpha = self.thin_zero + above;
+            let real = friction::analyze_coupled(&self.section, alpha, reynolds, None).cl;
+            [2.0 * PI * above, real]
+        });
+        let fit = Section::fitted(&pairs);
+        // Far off, something went wrong, and a thin sheet is the better guess.
+        if (0.6..1.2).contains(&fit.slope) && fit.extra.abs() < 0.2 {
+            fit
+        } else {
+            Section::THIN
+        }
+    }
+}
+
+struct Airfoils {
+    wing: Airfoil,
+    tail: Option<Airfoil>,
+    fin: Option<Airfoil>,
+}
+
+/// A plane at one speed, which decides how much lift its airfoils lose to slowed air.
+struct Plane<'a> {
+    prepared: PreparedWing,
+    airfoils: &'a Airfoils,
+}
+
+impl<'a> Plane<'a> {
+    fn new(thin: &PreparedWing, airfoils: &'a Airfoils, speed: f64) -> Option<Self> {
+        // Wings mostly push up. Tails and fins push either way.
+        const WING_ANGLES: [f64; 4] = [0.0, 2.5, 5.0, 7.5];
+        const TAIL_ANGLES: [f64; 4] = [-5.0, -2.5, 2.5, 5.0];
+        let at = |chord: f64| speed * chord / VISCOSITY;
+        let tail = airfoils.tail.as_ref().zip(thin.tail);
+        let fin = airfoils.fin.as_ref().zip(thin.fin);
+        let sections = Sections {
+            wing: airfoils
+                .wing
+                .real_lift(at(thin.planform.mean_chord()), WING_ANGLES),
+            tail: tail.map_or(Section::THIN, |(airfoil, tail)| {
+                airfoil.real_lift(at(tail.planform.mean_chord()), TAIL_ANGLES)
+            }),
+            fin: fin.map_or(Section::THIN, |(airfoil, fin)| {
+                airfoil.real_lift(at(fin.area() / fin.height), TAIL_ANGLES)
+            }),
+        };
+        Some(Self {
+            prepared: thin.with_sections(sections)?,
+            airfoils,
+        })
+    }
+
+    /// The same plane at the speed at which it flies by itself, if it does.
+    fn at_steady_speed(&self, thin: &PreparedWing, back: f64, mass: f64) -> Option<Self> {
+        // The airfoils depend on the speed and the speed a little on the airfoils.
+        let first = Self::new(thin, self.airfoils, self.steady_speed(back, mass).ok()?.1)?;
+        let speed = first.steady_speed(back, mass).ok()?.1;
+        Self::new(thin, self.airfoils, speed)
+    }
+
     /// Friction of every strip, from the airfoil at the angle that gives the same lift.
     /// The error says why there is no sensible answer.
     fn friction_cd(&self, solution: &WingSolution, speed: f64) -> Result<f64, &'static str> {
@@ -302,12 +374,12 @@ impl Plane {
             }
             Ok(total)
         };
-        let mut total = sum(&self.wing_section, &solution.strips, 2.0)?;
-        if let Some(section) = &self.tail_section {
-            total += sum(section, &solution.tail_strips, 2.0)?;
+        let mut total = sum(&self.airfoils.wing.section, &solution.strips, 2.0)?;
+        if let Some(airfoil) = &self.airfoils.tail {
+            total += sum(&airfoil.section, &solution.tail_strips, 2.0)?;
         }
-        if let Some(section) = &self.fin_section {
-            total += sum(section, &self.prepared.fin_strips(), 1.0)?;
+        if let Some(airfoil) = &self.airfoils.fin {
+            total += sum(&airfoil.section, &self.prepared.fin_strips(), 1.0)?;
         }
         if rough_area > MAX_ROUGH_AREA * area {
             return Err(LIFTED_OFF);
@@ -360,9 +432,9 @@ impl Plane {
         Ok(())
     }
 
-    /// How the plane flies by itself, as JSON, or why it cannot.
+    /// The angle and speed at which the plane flies by itself, or why it cannot.
     /// `back` is the balance point, in metres behind the front of the wing.
-    fn steady_flight(&self, back: f64, mass: f64) -> Result<String, &'static str> {
+    fn steady_speed(&self, back: f64, mass: f64) -> Result<(f64, f64), &'static str> {
         if back >= self.prepared.neutral_point() {
             return Err(
                 "This plane is unstable: a small bump would make it pitch further and further. Move the balance point forward, or use a tail that is bigger or further back.",
@@ -370,12 +442,18 @@ impl Plane {
         }
         const NO_BALANCE: &str = "This plane is stable, but no angle within reach both balances it and holds it up. Changing the tail angle is the usual cure: more negative raises the nose, less negative lowers it.";
         let alpha = self.prepared.balanced_angle(back).ok_or(NO_BALANCE)?;
-        let solution = self.prepared.solve(alpha);
-        if solution.cl < 0.02 {
+        let cl = self.prepared.solve(alpha).cl;
+        if cl < 0.02 {
             return Err(NO_BALANCE);
         }
-        let pressure = mass * GRAVITY / (self.prepared.planform.area() * solution.cl);
-        let speed = (2.0 * pressure / DENSITY).sqrt();
+        let pressure = mass * GRAVITY / (self.prepared.planform.area() * cl);
+        Ok((alpha, (2.0 * pressure / DENSITY).sqrt()))
+    }
+
+    /// How the plane flies by itself, as JSON, or why it cannot.
+    fn steady_flight(&self, back: f64, mass: f64) -> Result<String, &'static str> {
+        let (alpha, speed) = self.steady_speed(back, mass)?;
+        let solution = self.prepared.solve(alpha);
         let friction = self.friction_cd(&solution, speed);
         let cd = friction.ok().map(|cd| cd + solution.induced_cd);
         let note = friction.err().or((speed > MAX_SPEED)
@@ -502,23 +580,20 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
         None => PreparedWing::new(planform, slope),
     }
     .ok_or("This shape could not be solved.")?;
-    let tail_section = match &tail {
-        Some((_, airfoil)) => Some(panel::prepare(airfoil).map_err(|e| e.to_string())?),
-        None => None,
+    let airfoil = |airfoil: &Naca4| {
+        let section = panel::prepare(airfoil).map_err(|e| e.to_string())?;
+        Ok::<_, String>(Airfoil::new(section, |x| airfoil.camber_slope(x)))
     };
-    let fin_section = match &fin {
-        Some((fin, airfoil)) => {
-            prepared = prepared.with_fin(*fin);
-            Some(panel::prepare(airfoil).map_err(|e| e.to_string())?)
-        }
-        None => None,
+    if let Some((fin, _)) = &fin {
+        prepared = prepared.with_fin(*fin);
+    }
+    let airfoils = Airfoils {
+        wing: Airfoil::new(shape.prepare()?, slope),
+        tail: tail.as_ref().map(|(_, a)| airfoil(a)).transpose()?,
+        fin: fin.as_ref().map(|(_, a)| airfoil(a)).transpose()?,
     };
-    let plane = Plane {
-        prepared,
-        wing_section: shape.prepare()?,
-        tail_section,
-        fin_section,
-    };
+    let plane = Plane::new(&prepared, &airfoils, speed).ok_or("This shape could not be solved.")?;
+    let by_itself = plane.at_steady_speed(&prepared, balance, mass);
 
     let polar = polar(|degrees| {
         let alpha = degrees.to_radians();
@@ -534,9 +609,10 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
     });
     let solution = plane.prepared.solve(alpha.to_radians());
     let friction = plane.friction_cd(&solution, speed);
-    let steady = plane.steady_flight(balance, mass);
-    let sideways = plane.sideways(balance, alpha.to_radians(), steady.is_ok());
-    let neutral = plane.prepared.neutral_point();
+    let by_itself = by_itself.as_ref().unwrap_or(&plane);
+    let steady = by_itself.steady_flight(balance, mass);
+    let sideways = by_itself.sideways(balance, alpha.to_radians(), steady.is_ok());
+    let neutral = by_itself.prepared.neutral_point();
     let newtons = 0.5 * DENSITY * speed * speed * planform.area() * solution.cl;
     let points =
         |outline: &[Point]| list(outline.iter().map(|p| format!("[{:.5},{:.5}]", p.x, p.y)));

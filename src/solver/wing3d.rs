@@ -113,6 +113,76 @@ impl Fin {
     }
 }
 
+/// How the lift of a real airfoil compares with that of a thin sheet of the same camber:
+/// `slope` times the sheet's, plus `extra`. Thickness adds lift and slowed air takes some away.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Section {
+    pub slope: f64,
+    pub extra: f64,
+}
+
+impl Section {
+    pub const THIN: Self = Self {
+        slope: 1.0,
+        extra: 0.0,
+    };
+
+    /// The straight line that best fits pairs of a sheet's lift and the real one.
+    pub fn fitted(pairs: &[[f64; 2]]) -> Self {
+        let mean = |i: usize| pairs.iter().map(|p| p[i]).sum::<f64>() / pairs.len() as f64;
+        let (thin, real) = (mean(0), mean(1));
+        let (mut both, mut square) = (0.0, 0.0);
+        for p in pairs {
+            both += (p[0] - thin) * (p[1] - real);
+            square += (p[0] - thin).powi(2);
+        }
+        let slope = both / square;
+        Self {
+            slope,
+            extra: real - slope * thin,
+        }
+    }
+
+    /// A strip gives this lift if it is turned nose-up by a little, which depends on how much
+    /// lift it carries. This is that turn for each unit of vortex strength in the strip.
+    fn turn(&self, chord: f64) -> f64 {
+        (1.0 - 1.0 / self.slope) / (PI * chord)
+    }
+
+    /// The part of the turn that is always there.
+    fn fixed_turn(&self) -> f64 {
+        self.extra / (2.0 * PI * self.slope)
+    }
+}
+
+/// The lift coefficient of a thin sheet with an endless span, by thin airfoil theory.
+pub fn thin_lift(camber_slope: impl Fn(f64) -> f64, alpha: f64) -> f64 {
+    const STEPS: usize = 400;
+    let camber: f64 = (0..STEPS)
+        .map(|i| {
+            let cos = (PI * (i as f64 + 0.5) / STEPS as f64).cos();
+            camber_slope(0.5 * (1.0 - cos)) * (cos - 1.0)
+        })
+        .sum();
+    2.0 * PI * (alpha + camber / STEPS as f64)
+}
+
+/// The airfoils of a plane. A tail or fin that is not there does not matter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sections {
+    pub wing: Section,
+    pub tail: Section,
+    pub fin: Section,
+}
+
+impl Sections {
+    pub const THIN: Self = Self {
+        wing: Section::THIN,
+        tail: Section::THIN,
+        fin: Section::THIN,
+    };
+}
+
 /// A wing whose slow part is done, ready to be evaluated at any angle.
 #[derive(Debug, Clone)]
 pub struct PreparedWing {
@@ -121,6 +191,7 @@ pub struct PreparedWing {
     pub fin: Option<Fin>,
     /// The wing's cells, then the tail's.
     cells: Vec<Cell>,
+    sections: Sections,
     /// Vortex strengths in level air, and in air from straight below.
     strengths: Vec<[f64; 2]>,
 }
@@ -160,7 +231,7 @@ impl PreparedWing {
     /// of the chord. `None` if the equations have no usable solution.
     pub fn new(planform: Planform, camber_slope: impl Fn(f64) -> f64) -> Option<Self> {
         let cells = cells(&planform, camber_slope, SPANWISE);
-        Self::from_cells(planform, None, cells)
+        Self::from_cells(planform, None, cells, Sections::THIN)
     }
 
     /// The same for a wing with a tail, each with its own airfoil.
@@ -173,12 +244,26 @@ impl PreparedWing {
         let mut cells = cells(&planform, camber_slope, SPANWISE);
         let tail_cells = self::cells(&tail.planform, tail_camber_slope, TAIL_SPANWISE);
         cells.extend(tail_cells.into_iter().map(|c| c.moved_to(&tail)));
-        Self::from_cells(planform, Some(tail), cells)
+        Self::from_cells(planform, Some(tail), cells, Sections::THIN)
     }
 
-    fn from_cells(planform: Planform, tail: Option<Tail>, cells: Vec<Cell>) -> Option<Self> {
+    /// The same plane with airfoils that lift differently from thin sheets.
+    pub fn with_sections(&self, sections: Sections) -> Option<Self> {
+        let solved = Self::from_cells(self.planform, self.tail, self.cells.clone(), sections)?;
+        Some(Self {
+            fin: self.fin,
+            ..solved
+        })
+    }
+
+    fn from_cells(
+        planform: Planform,
+        tail: Option<Tail>,
+        cells: Vec<Cell>,
+        sections: Sections,
+    ) -> Option<Self> {
         let core = core(&cells);
-        let matrix = cells
+        let mut matrix: Vec<Vec<f64>> = cells
             .iter()
             .map(|to| {
                 cells
@@ -187,13 +272,25 @@ impl PreparedWing {
                     .collect()
             })
             .collect();
-        let rhs = cells.iter().map(|c| [-c.normal[0], -c.normal[2]]).collect();
+        let mut rhs: Vec<[f64; 2]> = cells.iter().map(|c| [-c.normal[0], -c.normal[2]]).collect();
+        for (start, spanwise, planform, section) in surfaces(&planform, &tail, &sections) {
+            for i in 0..CHORDWISE * spanwise {
+                let strip = i % spanwise;
+                let cell = &cells[start + strip];
+                let chord = planform.chord(0.5 * (cell.inner[1] + cell.outer[1]));
+                rhs[start + i][0] -= section.fixed_turn();
+                for row in 0..CHORDWISE {
+                    matrix[start + i][start + row * spanwise + strip] += section.turn(chord);
+                }
+            }
+        }
         let strengths = solve_linear(matrix, rhs)?;
         Some(Self {
             planform,
             tail,
             fin: None,
             cells,
+            sections,
             strengths,
         })
     }
@@ -316,6 +413,20 @@ impl PreparedWing {
         }
         moment / lift
     }
+}
+
+/// For the wing and the tail: the first cell, the number of strips, the shape and the airfoil.
+fn surfaces(
+    wing: &Planform,
+    tail: &Option<Tail>,
+    sections: &Sections,
+) -> Vec<(usize, usize, Planform, Section)> {
+    let mut all = vec![(0, SPANWISE, *wing, sections.wing)];
+    if let Some(tail) = tail {
+        let start = CHORDWISE * SPANWISE;
+        all.push((start, TAIL_SPANWISE, tail.planform, sections.tail));
+    }
+    all
 }
 
 /// Where the wing's wake passes close to the tail, its separate vortices are blurred over
