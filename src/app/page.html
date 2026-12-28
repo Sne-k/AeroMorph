@@ -178,6 +178,20 @@ details p { margin: 6px 0; max-width: 75ch; }
       </div>
     </fieldset>
     <fieldset>
+      <legend>Fin</legend>
+      <label class="check"><input type="checkbox" name="fin" checked> Add a fin</label>
+      <div id="fin-fields">
+        <label class="row">Airfoil (NACA) <input name="fcode" value="0009" maxlength="4" inputmode="numeric"></label>
+        <label class="row">Height (m) <input name="fheight" type="number" min="0.05" max="20" step="0.1" value="1.4"></label>
+        <label class="row">Root chord (m) <input name="froot" type="number" min="0.02" max="10" step="0.05" value="1.1"></label>
+        <label class="row">Tip chord (m) <input name="ftip" type="number" min="0.02" max="10" step="0.05" value="0.65"></label>
+        <label class="row">Sweep (°) <input name="fsweep" type="number" min="-45" max="60" step="1" value="25"></label>
+        <label class="row">Distance back (m) <input name="fback" type="number" min="0.05" max="100" step="0.1" value="4.9"></label>
+        <label class="row">Bottom above wing (m) <input name="fbase" type="number" min="-10" max="10" step="0.1" value="0.3"></label>
+        <p class="hint">The upright surface at the back. Height is from its bottom to its top. Distance is from the front of the wing to the front of the fin's bottom. The airfoil must start with 00.</p>
+      </div>
+    </fieldset>
+    <fieldset>
       <legend>Balance</legend>
       <label class="row">Balance point (m) <input name="cg" type="number" min="-20" max="100" step="0.05" value="0.6"></label>
       <label class="row">Weight (kg) <input name="mass" type="number" min="0.01" max="500000" step="any" value="600"></label>
@@ -195,18 +209,21 @@ details p { margin: 6px 0; max-width: 75ch; }
     <p class="message" role="status"></p>
     <section class="card wide"><h2>Flying by itself</h2><p class="verdict"></p><dl class="numbers" id="steady"></dl>
       <button type="button" class="small" id="use-steady" style="margin-top:12px">Show everything at this speed and angle</button></section>
+    <section class="card wide"><h2>Slipping sideways</h2><p class="verdict" id="sideways-verdict"></p><dl class="numbers" id="sideways"></dl>
+      <p class="hint" id="sideways-note"></p></section>
     <section class="card wide"><h2 data-title="chosen"></h2><dl class="numbers" id="chosen"></dl></section>
     <section class="card wide"><h2>Plane, coloured by local lift coefficient</h2>
       <canvas aria-label="3D view of the plane. Drag to turn it."></canvas>
-      <div class="scale"><span id="low"></span><i></i><span id="high"></span><span>Drag to turn. ● balance point, ○ neutral point</span></div></section>
+      <div class="scale"><span id="low"></span><i></i><span id="high"></span><span>Drag to turn. ● balance point, ○ neutral point</span><span id="fin-note" hidden>The grey fin carries no lift in straight flight.</span></div></section>
     <section class="card"><h2>Lift along the right half</h2><div data-chart="span"></div></section>
     <section class="card"><h2>Tipping force against angle</h2><div data-chart="moment"></div><p class="hint">Above zero tips the nose up. A line that slopes down means the plane corrects itself. It flies steadily where the line crosses zero.</p></section>
     <section class="card"><h2>Lift against angle</h2><div data-chart="lift"></div></section>
     <section class="card"><h2>Lift against total drag</h2><div data-chart="polar"></div></section>
     <section class="card"><h2>Lift-to-drag ratio against angle</h2><div data-chart="ratio"></div></section>
     <details><summary>How far to trust this</summary>
-      <p>Lift and wake drag come from a vortex lattice method, which treats the wing and tail as thin sheets and includes the air the wing pushes down onto the tail. Friction is estimated strip by strip from the airfoils. A body, fin, gaps and propeller are left out and would add drag. Stall is not modelled, so drag lines stop where part of the plane is close to it.</p>
-      <p>The neutral point is where the balance point would make the plane neither stable nor unstable, measured back from the front of the wing in the middle. The margin is how far ahead of it the balance point is, in percent of the wing's mean chord. A real body usually moves the neutral point forward, so leave some room. Only nose-up and nose-down stability is checked, not turning or rolling.</p></details>
+      <p>Lift and wake drag come from a vortex lattice method, which treats the wing, tail and fin as thin sheets and includes the air the wing pushes down onto the tail. Friction is estimated strip by strip from the airfoils. A body, gaps and propeller are left out and would add drag. Stall is not modelled, so drag lines stop where part of the plane is close to it.</p>
+      <p>The neutral point is where the balance point would make the plane neither stable nor unstable, measured back from the front of the wing in the middle. The margin is how far ahead of it the balance point is, in percent of the wing's mean chord. A real body usually moves the neutral point forward, so leave some room.</p>
+      <p>The sideways numbers say how strongly the plane is turned and rolled at the moment it starts to slip, with the balance point level with the middle of the wing. They do not say how the motion goes on: it may still rock from side to side, or slowly tighten into a turn. That depends on how fast it turns and rolls and on how its weight is spread out, which is not calculated. A real body usually makes a plane point into the wind less strongly.</p></details>
   </div>
 </main>
 <input type="file" id="picker" hidden>
@@ -436,6 +453,18 @@ $("#improved-save").onclick = async () => {
 };
 
 // ---- wing tab
+// A title and an explanation of what the plane does when the air comes a little from one side.
+function sidewaysVerdict(side, hasFin) {
+  if (!side) return ["Could not be worked out", "The sideways calculation has no answer for this shape."];
+  const bigger = hasFin ? "Make the fin bigger or move it further back." : "Add a fin at the back.";
+  const turns = side.yaw <= 0 ? ["Does not point itself back into the wind", `When the air comes from one side, the nose swings further away from it. ${bigger}`]
+    : side.yaw < 0.04 ? ["Points itself back into the wind, but only weakly", `A real body could cancel this out. ${bigger}`]
+    : [`Points itself back into the wind${side.roll >= 0 ? ", but does not level its wings" : ""}`, "When the air comes from one side, the nose turns towards it."];
+  const rolls = side.roll >= 0 ? "When it slips towards a low wing, that wing is pushed further down. More dihedral is the usual cure."
+    : side.roll > -0.02 ? "When it slips towards a low wing, that wing is pushed up, but only weakly. More dihedral makes this stronger."
+    : "When it slips towards a low wing, that wing is pushed back up, which helps to level the wings.";
+  return [turns[0], `${turns[1]} ${rolls}`];
+}
 const wingPanel = $("#wing"), canvas = $("canvas");
 let wing = null, wingFile = null, turn = 0.5, tilt = -0.5;
 const wings = live(wingPanel, async isLatest => {
@@ -452,7 +481,7 @@ const wings = live(wingPanel, async isLatest => {
     margin < 5 ? "The margin is small, and a real body would reduce it. Move the balance point forward a little." :
     margin > 40 ? "The balance point is far forward, so the plane will resist changing its angle." :
     "After a bump, the plane returns to its angle by itself.", s.note].filter(Boolean).join(" ");
-  $(".verdict").innerHTML = `<strong>${verdict}</strong>${advice}`;
+  $(".verdict", wingPanel).innerHTML = `<strong>${verdict}</strong>${advice}`;
   $("#use-steady").hidden = !s;
   fill("#steady", [
     ["Stability margin", `${fixed(margin, 0)}%`],
@@ -464,6 +493,16 @@ const wings = live(wingPanel, async isLatest => {
       ["Sinks without power", s.sink == null ? "–" : `${fixed(s.sink, 2)} <small>m/s</small>`],
     ] : []),
   ]);
+  const side = a.sideways, hasFin = a.finStrips.length > 0;
+  const [sideVerdict, sideAdvice] = sidewaysVerdict(side, hasFin);
+  $("#sideways-verdict").innerHTML = `<strong>${sideVerdict}</strong>${sideAdvice}`;
+  fill("#sideways", side ? [
+    ["Turning into the wind (Cnβ)", `${fixed(side.yaw, 3)} <small>above 0 is good</small>`],
+    ...(hasFin ? [["Part from the fin", fixed(side.finYaw, 3)]] : []),
+    ["Rolling out of the slip (Clβ)", `${fixed(side.roll, 3)} <small>below 0 is good</small>`],
+    ["Side force (CYβ)", fixed(side.sideForce, 3)],
+  ] : []);
+  $("#sideways-note").textContent = side ? `Worked out at ${side.steady ? "the steady angle" : "the angle you chose"}, ${fixed(side.alpha, 1)}°. Per radian of slip, based on the wing's area and span. No body is included. Whether the plane settles smoothly afterwards is not calculated.` : "";
   $("[data-title=chosen]").textContent = `At ${tidy(+input.speed)} m/s and ${tidy(alpha)}°`;
   fill("#chosen", [
     ["Lift", `${fixed(a.kilograms, a.kilograms < 10 ? 2 : 0)} <small>kg held up</small>`],
@@ -490,6 +529,7 @@ const wings = live(wingPanel, async isLatest => {
 });
 
 $("[name=tail]").addEventListener("input", e => { $("#tail-fields").hidden = !e.target.checked; });
+$("[name=fin]").addEventListener("input", e => { $("#fin-fields").hidden = !e.target.checked; });
 $("#use-steady").onclick = () => {
   if (!wing || !wing.steady) return;
   const f = $("form", wingPanel).elements;
@@ -506,8 +546,9 @@ $("#open-wing").onclick = () => openFile(wingPanel, file => { useWingFile(file);
 $("#wing-file button").onclick = () => { useWingFile(null); changed(); };
 
 // ---- saving and opening planes
-const planeForm = $("form", wingPanel), planeInputs = [...planeForm.elements].filter(i => i.name && !["title", "tail"].includes(i.name));
+const planeForm = $("form", wingPanel), planeInputs = [...planeForm.elements].filter(i => i.name && !["title", "tail", "fin"].includes(i.name));
 const isCode = input => input.name.endsWith("code");
+const isFin = input => !!input.closest("#fin-fields");
 const planeStatus = text => { $("#plane-status").textContent = text; };
 let unsaved = false;
 function changed() { unsaved = true; planeStatus("Not saved yet."); }
@@ -520,7 +561,7 @@ function readPlane() {
     if (!isCode(i) && !(i.value.trim() && Number.isFinite(+i.value))) throw Error(`"${i.closest("label").firstChild.textContent.trim()}" is not a number`);
     values[i.name] = isCode(i) ? i.value.trim() : +i.value;
   }
-  return { format: "AeroMorph plane", version: 1, title: planeForm.elements.title.value.trim() || "My plane", tail: planeForm.elements.tail.checked, values, airfoil: wingFile };
+  return { format: "AeroMorph plane", version: 1, title: planeForm.elements.title.value.trim() || "My plane", tail: planeForm.elements.tail.checked, fin: planeForm.elements.fin.checked, values, airfoil: wingFile };
 }
 // Checks everything first, so that a damaged file never leaves half a plane behind.
 async function usePlane(plane, status) {
@@ -528,7 +569,10 @@ async function usePlane(plane, status) {
   if (plane.version !== 1) throw Error("this plane was saved by a newer version of AeroMorph");
   const { title, tail, values, airfoil } = plane;
   if (typeof title !== "string" || typeof tail !== "boolean" || !values || typeof values !== "object") throw Error("this plane file is damaged");
-  for (const i of planeInputs) {
+  // Planes saved before fins existed say nothing about one, and have none.
+  const { fin = false } = plane, known = "fin" in plane ? planeInputs : planeInputs.filter(i => !isFin(i));
+  if (typeof fin !== "boolean") throw Error("this plane file is damaged");
+  for (const i of known) {
     const v = values[i.name], name = `${i.closest("fieldset").querySelector("legend").textContent}, ${i.closest("label").firstChild.textContent.trim()}`;
     if (typeof v !== (isCode(i) ? "string" : "number")) throw Error(`this plane file is damaged ("${name}" is missing or wrong)`);
     if (!isCode(i) && (v < +i.min || v > +i.max)) throw Error(`"${name}" must be from ${i.min} to ${i.max}`);
@@ -539,9 +583,10 @@ async function usePlane(plane, status) {
     await checkAirfoil(airfoil);
   }
   if (unsaved && !confirm("Your current plane is not saved. Replace it?")) return;
-  for (const i of planeInputs) i.value = values[i.name];
+  for (const i of planeInputs) i.value = known.includes(i) ? values[i.name] : i.defaultValue;
   planeForm.elements.title.value = title.slice(0, 60);
   planeForm.elements.tail.checked = tail; $("#tail-fields").hidden = !tail;
+  planeForm.elements.fin.checked = fin; $("#fin-fields").hidden = !fin;
   $("input[type=range]", planeForm).value = values.alpha;
   useWingFile(airfoil ? { label: airfoil.label, text: airfoil.text } : null);
   unsaved = false; planeStatus(status);
@@ -606,6 +651,17 @@ function drawWing() {
     for (let i = 0; i + 1 < a.length; i++) faces.push({ at: [a[i], a[i + 1], b[i + 1], b[i]], t });
     if (to > s.span / 2 - 1e-4) faces.push({ at: b, t, cap: true });
   }
+  // The fin stands upright in the middle, so it has no mirror image.
+  const upright = up => {
+    const c = v.froot + (v.ftip - v.froot) * up / v.fheight, x0 = v.fback + up * Math.tan(v.fsweep * rad);
+    return wing.finOutline.map(([a, b]) => lean([x0 + c * a, c * b, v.fbase + up]));
+  };
+  for (const [from, to] of wing.finStrips) {
+    const a = upright(from), b = upright(to);
+    for (let i = 0; i + 1 < a.length; i++) faces.push({ at: [a[i], a[i + 1], b[i + 1], b[i]], plain: true });
+    for (const [up, cap] of [[from, a], [to, b]]) if (up < 1e-4 || up > v.fheight - 1e-4) faces.push({ at: cap, plain: true, cap: true });
+  }
+  $("#fin-note").hidden = !wing.finStrips.length;
   const corners = faces.flatMap(f => f.at), middle = i => { const all = corners.map(p => p[i]); return (Math.min(...all) + Math.max(...all)) / 2; };
   const centre = [middle(0), 0, middle(2)];
   const [ct, st, cu, su] = [Math.cos(turn), Math.sin(turn), Math.cos(tilt), Math.sin(tilt)];
@@ -622,7 +678,7 @@ function drawWing() {
   }
   faces.sort((a, b) => b.depth - a.depth);
   for (const f of faces) {
-    const color = `rgb(${ramp(f.t).map(c => Math.round(c * f.light))})`;
+    const color = `rgb(${(f.plain ? [150, 154, 160] : ramp(f.t)).map(c => Math.round(c * f.light))})`;
     g.beginPath(); f.seen.forEach((p, i) => g[i ? "lineTo" : "moveTo"](...place(p))); g.closePath();
     g.fillStyle = g.strokeStyle = color; g.lineWidth = 0.8; g.fill(); g.stroke();
   }

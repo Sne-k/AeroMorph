@@ -7,8 +7,15 @@
 //!
 //! A tail is a second, smaller sheet. Both are solved together, so the tail feels the
 //! air the wing pushes down. The body and propeller are left out.
+//!
+//! In straight flight both halves carry the same, and an upright fin in the middle carries
+//! nothing. Flying slightly sideways is worked out separately, in `sideways`.
+
+mod sideways;
 
 use std::f64::consts::PI;
+
+pub use sideways::{Sideways, SurfaceShare};
 
 use super::panel::solve_linear;
 
@@ -68,11 +75,50 @@ pub struct Tail {
     pub incidence: f64,
 }
 
+/// An upright fin in the middle of the plane, with a symmetric airfoil. Lengths in metres,
+/// angles in radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fin {
+    /// From its bottom to its top.
+    pub height: f64,
+    pub root_chord: f64,
+    pub tip_chord: f64,
+    /// How far the front edge is swept back.
+    pub sweep: f64,
+    /// From the front of the wing in the middle to the front of the fin's bottom.
+    pub back: f64,
+    /// How far its bottom is above the wing in the middle.
+    pub base: f64,
+}
+
+impl Fin {
+    pub fn area(&self) -> f64 {
+        0.5 * self.height * (self.root_chord + self.tip_chord)
+    }
+
+    pub fn aspect_ratio(&self) -> f64 {
+        self.height * self.height / self.area()
+    }
+
+    /// The chord `up` metres above the bottom.
+    pub fn chord(&self, up: f64) -> f64 {
+        self.root_chord + (self.tip_chord - self.root_chord) * up / self.height
+    }
+
+    /// The point a fraction `along` of the way back from the front edge, `up` metres
+    /// above the bottom.
+    pub fn point(&self, along: f64, up: f64) -> [f64; 3] {
+        let x = self.back + up * self.sweep.tan() + along * self.chord(up);
+        [x, 0.0, self.base + up]
+    }
+}
+
 /// A wing whose slow part is done, ready to be evaluated at any angle.
 #[derive(Debug, Clone)]
 pub struct PreparedWing {
     pub planform: Planform,
     pub tail: Option<Tail>,
+    pub fin: Option<Fin>,
     /// The wing's cells, then the tail's.
     cells: Vec<Cell>,
     /// Vortex strengths in level air, and in air from straight below.
@@ -146,9 +192,16 @@ impl PreparedWing {
         Some(Self {
             planform,
             tail,
+            fin: None,
             cells,
             strengths,
         })
+    }
+
+    /// Adds a fin. Nothing changes in straight flight, where the fin carries no load.
+    pub fn with_fin(mut self, fin: Fin) -> Self {
+        self.fin = Some(fin);
+        self
     }
 
     pub fn solve(&self, alpha: f64) -> WingSolution {
@@ -371,7 +424,11 @@ fn leg(r: [f64; 3], blur: f64) -> [f64; 3] {
 /// Simply adding `blur` to the distance would weaken the whole wake noticeably. Combining
 /// two amounts of blur cancels most of that.
 fn closeness(r: [f64; 3], blur: f64) -> f64 {
-    let (size2, blur2) = (r[1] * r[1] + r[2] * r[2], blur * blur);
+    blurred_inverse(r[1] * r[1] + r[2] * r[2], blur)
+}
+
+fn blurred_inverse(size2: f64, blur: f64) -> f64 {
+    let blur2 = blur * blur;
     2.0 / (size2 + blur2) - 1.0 / (size2 + 4.0 * blur2)
 }
 

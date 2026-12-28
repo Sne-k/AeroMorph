@@ -5,7 +5,7 @@ use crate::geometry::{Naca4, Point};
 use crate::improve;
 use crate::solver::friction::{self, Friction};
 use crate::solver::panel::{self, PANELS_PER_SIDE};
-use crate::solver::wing3d::{Planform, PreparedWing, Strip, Tail, WingSolution};
+use crate::solver::wing3d::{Fin, Planform, PreparedWing, Strip, Tail, WingSolution};
 
 /// Air at sea level on a standard day.
 const DENSITY: f64 = 1.225; // kg/m3
@@ -258,11 +258,12 @@ fn lift_off_note(friction: &Friction) -> String {
 /// Above this, air compresses enough to matter, which the 3D method ignores.
 const MAX_SPEED: f64 = 100.0; // m/s
 
-/// A wing, with a tail if there is one, and everything needed to find its friction.
+/// A wing, with a tail and fin if there are any, and everything needed to find its friction.
 struct Plane {
     prepared: PreparedWing,
     wing_section: panel::Wing,
     tail_section: Option<panel::Wing>,
+    fin_section: Option<panel::Wing>,
 }
 
 impl Plane {
@@ -295,7 +296,29 @@ impl Plane {
         if let Some(section) = &self.tail_section {
             total += sum(section, &solution.tail_strips)?;
         }
+        if let Some(section) = &self.fin_section {
+            // There is only one fin, not a left and a right half.
+            total += 0.5 * sum(section, &self.prepared.fin_strips())?;
+        }
         Ok(total / self.prepared.planform.area())
+    }
+
+    /// What a slip to the side does, as JSON, about the balance point `back`: at the
+    /// balanced angle if there is one, or else at `chosen`.
+    fn sideways(&self, back: f64, chosen: f64, is_steady: bool) -> Option<String> {
+        let balanced = self.prepared.balanced_angle(back).filter(|_| is_steady);
+        let alpha = balanced.unwrap_or(chosen);
+        let result = self.prepared.sideways(alpha, back)?;
+        let total = result.total();
+        Some(format!(
+            r#"{{"alpha":{:.3},"steady":{},"yaw":{:.5},"roll":{:.5},"sideForce":{:.5},"finYaw":{:.5}}}"#,
+            alpha.to_degrees(),
+            balanced.is_some(),
+            total.yaw,
+            total.roll,
+            total.side_force,
+            result.fin.yaw,
+        ))
     }
 
     /// How the plane flies by itself, as JSON, or why it cannot.
@@ -369,6 +392,44 @@ fn read_tail(query: &Query, wing: &Planform) -> Result<Option<(Tail, Naca4)>, St
     Ok(Some((tail, shape)))
 }
 
+/// Reads the fin and its airfoil, if the page asks for one, and checks that it fits.
+fn read_fin(query: &Query, wing: &Planform) -> Result<Option<(Fin, Naca4)>, String> {
+    if query.text("fin").is_err() {
+        return Ok(None);
+    }
+    let code = query.text("fcode")?;
+    let shape = Naca4::from_code(code).map_err(|e| format!("Fin airfoil: {e}"))?;
+    if !code.starts_with("00") {
+        return Err(
+            "Fin airfoil: a fin needs the same shape on both sides, so its code must start with 00, such as 0009."
+                .to_string(),
+        );
+    }
+    let fin = Fin {
+        height: query.number("fheight", "Fin height", 0.05, 20.0)?,
+        root_chord: query.number("froot", "Fin root chord", 0.02, 10.0)?,
+        tip_chord: query.number("ftip", "Fin tip chord", 0.02, 10.0)?,
+        sweep: query
+            .number("fsweep", "Fin sweep", -45.0, 60.0)?
+            .to_radians(),
+        back: query.number("fback", "Fin distance", 0.05, 100.0)?,
+        base: query.number("fbase", "Fin bottom", -10.0, 10.0)?,
+    };
+    if fin.aspect_ratio() < 0.3 {
+        return Err(
+            "The fin is too low for its length. Increase its height or shorten its chords."
+                .to_string(),
+        );
+    }
+    let front = fin.point(0.0, 0.0)[0].min(fin.point(0.0, fin.height)[0]);
+    if front < wing.root_chord {
+        return Err(
+            "The fin overlaps the wing or is ahead of it. Move it further back.".to_string(),
+        );
+    }
+    Ok(Some((fin, shape)))
+}
+
 pub fn wing(query: &str, file: &str) -> Result<String, String> {
     let query = Query(query);
     let shape = query.shape(file)?;
@@ -388,13 +449,14 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
         return Err("This wing is wider front to back than side to side. Increase the span or shorten the chords.".to_string());
     }
     let tail = read_tail(&query, &planform)?;
+    let fin = read_fin(&query, &planform)?;
     let balance = query.number("cg", "Balance point", -20.0, 100.0)?;
     let mass = query.number("mass", "Weight", 0.01, 500_000.0)?;
     let speed = query.number("speed", "Speed", 1.0, MAX_SPEED)?;
     let alpha = query.alpha()?;
 
     let slope = |x| shape.camber_slope(x);
-    let prepared = match &tail {
+    let mut prepared = match &tail {
         Some((tail, airfoil)) => {
             PreparedWing::with_tail(planform, slope, *tail, |x| airfoil.camber_slope(x))
         }
@@ -405,10 +467,18 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
         Some((_, airfoil)) => Some(panel::prepare(airfoil).map_err(|e| e.to_string())?),
         None => None,
     };
+    let fin_section = match &fin {
+        Some((fin, airfoil)) => {
+            prepared = prepared.with_fin(*fin);
+            Some(panel::prepare(airfoil).map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
     let plane = Plane {
         prepared,
         wing_section: shape.prepare()?,
         tail_section,
+        fin_section,
     };
 
     let polar = polar(|degrees| {
@@ -426,6 +496,7 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
     let solution = plane.prepared.solve(alpha.to_radians());
     let friction = plane.friction_cd(&solution, speed);
     let steady = plane.steady_flight(balance, mass);
+    let sideways = plane.sideways(balance, alpha.to_radians(), steady.is_ok());
     let neutral = plane.prepared.neutral_point();
     let newtons = 0.5 * DENSITY * speed * speed * planform.area() * solution.cl;
     let points =
@@ -439,16 +510,18 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
         }))
     };
     Ok(format!(
-        r#"{{"name":"{}","outline":{},"tailOutline":{},"area":{:.4},"aspectRatio":{:.3},"meanChord":{:.4},"neutralPoint":{neutral:.4},"margin":{:.5},"steady":{},"steadyProblem":{},"moment":{:.5},"reynolds":{:.0},"cl":{:.5},"inducedCd":{:.6},"frictionCd":{},"newtons":{newtons:.3},"kilograms":{:.3},"note":{},"shapeNote":{},"strips":{},"tailStrips":{},"polar":{polar}}}"#,
+        r#"{{"name":"{}","outline":{},"tailOutline":{},"finOutline":{},"area":{:.4},"aspectRatio":{:.3},"meanChord":{:.4},"neutralPoint":{neutral:.4},"margin":{:.5},"steady":{},"steadyProblem":{},"sideways":{},"moment":{:.5},"reynolds":{:.0},"cl":{:.5},"inducedCd":{:.6},"frictionCd":{},"newtons":{newtons:.3},"kilograms":{:.3},"note":{},"shapeNote":{},"strips":{},"tailStrips":{},"finStrips":{},"polar":{polar}}}"#,
         shape.name(),
         points(&shape.outline(16)),
         points(&tail.map_or(Vec::new(), |(_, airfoil)| airfoil.outline(16))),
+        points(&fin.map_or(Vec::new(), |(_, airfoil)| airfoil.outline(16))),
         planform.area(),
         planform.aspect_ratio(),
         planform.mean_chord(),
         (neutral - balance) / planform.mean_chord(),
         steady.as_deref().unwrap_or("null"),
         text(steady.as_ref().err().copied()),
+        sideways.as_deref().unwrap_or("null"),
         plane.prepared.moment(alpha.to_radians(), balance),
         speed * planform.mean_chord() / VISCOSITY,
         solution.cl,
@@ -459,6 +532,7 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
         text(shape.note().as_deref()),
         strips(&solution.strips),
         strips(&solution.tail_strips),
+        strips(&plane.prepared.fin_strips()),
     ))
 }
 
@@ -484,6 +558,8 @@ mod tests {
     const WING: &str = "code=2412&span=10&root=1.5&tip=1&sweep=5&dihedral=3&twist=-2&speed=50&alpha=4&cg=0.3&mass=600";
     const TAIL: &str =
         "&tail=on&tcode=0009&tspan=3&troot=0.9&ttip=0.6&tsweep=5&tback=5&theight=0.3&tangle=-2";
+
+    const FIN: &str = "&fin=on&fcode=0009&fheight=1.3&froot=1&ftip=0.6&fsweep=25&fback=5&fbase=0.3";
 
     fn field(json: &str, name: &str) -> f64 {
         let start = json.find(&format!("\"{name}\":")).expect("field") + name.len() + 3;
@@ -525,6 +601,16 @@ mod tests {
         let too_close = format!("{WING}{TAIL}").replace("tback=5", "tback=1");
         let error = wing(&too_close, "").expect_err("overlaps");
         assert!(error.contains("overlaps the wing"), "{error}");
+        for (from, to, message) in [
+            ("fback=5", "fback=1", "The fin overlaps the wing"),
+            ("fcode=0009", "fcode=2412", "must start with 00"),
+            ("fheight=1.3", "fheight=0.1", "too low for its length"),
+            ("&ftip=0.6", "", "ftip is missing"),
+        ] {
+            let query = format!("{WING}{FIN}").replace(from, to);
+            let error = wing(&query, "").expect_err("should be refused");
+            assert!(error.contains(message), "{error}");
+        }
         let stubby = wing(&WING.replace("span=10", "span=1"), "").expect_err("too stubby");
         assert!(stubby.contains("wider front to back"));
     }
@@ -560,6 +646,42 @@ mod tests {
         // A tail makes the same balance point safe.
         let json = wing(&format!("{WING}{TAIL}").replace("cg=0.3", "cg=0.6"), "").expect("works");
         assert!(field(&json, "margin") > 0.0);
+    }
+
+    /// Everything in an answer that a fin may not change.
+    fn without_drag(json: &str) -> Vec<f64> {
+        let steady = &json[json.find("\"steady\":").expect("steady")..];
+        let names = ["cl", "inducedCd", "margin", "neutralPoint", "moment"];
+        let mut values: Vec<f64> = names.iter().map(|name| field(json, name)).collect();
+        values.extend(["alpha", "speed", "cl"].map(|name| field(steady, name)));
+        values
+    }
+
+    #[test]
+    fn a_fin_adds_yaw_stability_and_only_its_own_friction() {
+        let plane = format!("{WING}{TAIL}").replace("cg=0.3", "cg=0.6");
+        let bare = wing(&plane, "").expect("should work");
+        let finned = wing(&format!("{plane}{FIN}"), "").expect("should work");
+        assert!(field(&bare, "yaw") < 0.01);
+        assert!(field(&finned, "yaw") > 0.04);
+        assert!(field(&bare, "roll") < 0.0 && field(&finned, "roll") < 0.0);
+        assert_eq!(field(&bare, "finYaw"), 0.0);
+        assert!(bare.contains("\"finStrips\":[]"));
+        assert_eq!(without_drag(&bare), without_drag(&finned));
+
+        // Two sides of turbulent and laminar skin, for the size of the fin.
+        let added = field(&finned, "frictionCd") - field(&bare, "frictionCd");
+        let share = 0.5 * 1.3 * 1.6 / field(&bare, "area");
+        assert!((0.004..0.009).contains(&(added / share)), "{added}");
+    }
+
+    #[test]
+    fn sideways_results_say_which_angle_they_are_for() {
+        // Balanced too far back to fly by itself.
+        let json = wing(&WING.replace("cg=0.3", "cg=0.6"), "").expect("should work");
+        let sideways = &json[json.find("\"sideways\":").expect("sideways")..];
+        assert_eq!(field(sideways, "alpha"), 4.0);
+        assert!(sideways.contains("\"steady\":false"));
     }
 
     #[test]
@@ -600,7 +722,12 @@ mod tests {
                     c => c,
                 })
                 .collect();
-            let json = wing(&format!("tail=on&{query}"), "").expect("should work");
+            assert!(plane.contains("\"fin\": true"));
+            let json = wing(&format!("tail=on&fin=on&{query}"), "").expect("should work");
+            let bare = wing(&format!("tail=on&{query}"), "").expect("should work");
+            assert_eq!(without_drag(&json), without_drag(&bare));
+            assert!((0.05..0.15).contains(&field(&json, "yaw")), "{plane}");
+            assert!((-0.2..-0.03).contains(&field(&json, "roll")), "{plane}");
             assert!((0.05..0.4).contains(&field(&json, "margin")), "{plane}");
             let steady = &json[json.find("\"steady\":").expect("steady")..];
             assert!(field(steady, "cl") / field(steady, "cd") > 15.0, "{plane}");
