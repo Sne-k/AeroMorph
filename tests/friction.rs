@@ -1,7 +1,7 @@
 //! Checks the friction estimate against exact and measured values.
 
 use aeromorph::geometry::Naca4;
-use aeromorph::solver::friction::{Friction, Station, analyze, follow};
+use aeromorph::solver::friction::{Friction, Station, analyze, analyze_tripped, follow};
 use aeromorph::solver::panel::prepare;
 
 fn run(code: &str, degrees: f64, reynolds: f64) -> Friction {
@@ -80,4 +80,16 @@ fn whole_input_range_is_safe() {
             }
         }
     }
+}
+
+#[test]
+fn a_tripped_layer_turns_turbulent_early_and_drags_more() {
+    let shape = Naca4::from_code("2412").expect("code");
+    let wing = prepare(&shape).expect("wing");
+    let clean = analyze(&wing, 0.05, 1e6);
+    let tripped = analyze_tripped(&wing, 0.05, 1e6, Some(0.05));
+    for side in [tripped.upper, tripped.lower] {
+        assert!((side.transition - 0.05).abs() < 1e-3, "{side:?}");
+    }
+    assert!(tripped.cd.expect("drag") > 1.3 * clean.cd.expect("drag"));
 }

@@ -9,6 +9,7 @@
 pub mod airfoil_file;
 pub mod app;
 pub mod geometry;
+pub mod improve;
 pub mod ir;
 pub mod plot;
 pub mod sema;

@@ -2,6 +2,7 @@
 
 use crate::airfoil_file::FileAirfoil;
 use crate::geometry::{Naca4, Point};
+use crate::improve;
 use crate::solver::friction::{self, Friction};
 use crate::solver::panel::{self, PANELS_PER_SIDE};
 use crate::solver::wing3d::{Planform, PreparedWing, Strip, Tail, WingSolution};
@@ -164,6 +165,56 @@ pub fn airfoil(query: &str, file: &str) -> Result<String, String> {
         number(Some(friction.lower.transition)),
         text(note.as_deref()),
         text(shape.note().as_deref()),
+    ))
+}
+
+/// Improving again counts up instead of piling up the word.
+fn improved_name(name: &str) -> String {
+    match name.rsplit_once(" improved") {
+        Some((start, "")) => format!("{start} improved 2"),
+        Some((start, count)) if count.trim().parse::<u32>().is_ok() => {
+            format!(
+                "{start} improved {}",
+                count.trim().parse::<u32>().unwrap_or(1).saturating_add(1)
+            )
+        }
+        _ => {
+            // Airfoil files keep 40 characters of a name.
+            let short: String = name.chars().take(28).collect();
+            format!("{} improved", short.trim_end())
+        }
+    }
+}
+
+/// A better version of an airfoil, as the text of an airfoil file, with what changed.
+pub fn improved(query: &str, file: &str) -> Result<String, String> {
+    let shape = Query(query).shape(file)?;
+    let result = improve::improve(&shape.outline(PANELS_PER_SIDE))?;
+    let name = improved_name(&shape.name());
+    let mut coordinates = improve::cst::outline(&result.weights, PANELS_PER_SIDE);
+    coordinates.reverse();
+    let lines: String = coordinates
+        .iter()
+        .map(|p| format!("\\n{:.6} {:.6}", p.x, p.y))
+        .collect();
+    let rating = |r: &improve::rating::Rating, expected: f64| {
+        format!(
+            r#"{{"smooth":{:.2},"disturbed":{:.2},"score":{:.2},"moment":{:.4},"expected":{expected:.2}}}"#,
+            r.smooth,
+            r.disturbed,
+            r.score(),
+            r.moment,
+        )
+    };
+    Ok(format!(
+        r#"{{"name":"{name}","from":"{}","before":{},"after":{},"nearest":"{}","distance":{:.2},"limit":{:.2},"doubtful":{},"file":"{name}{lines}\n"}}"#,
+        shape.name(),
+        rating(&result.before, result.expected_before),
+        rating(&result.after, result.expected_after),
+        result.nearest,
+        result.distance,
+        improve::network::MAX_DISTANCE,
+        result.doubtful,
     ))
 }
 
@@ -484,6 +535,30 @@ mod tests {
         // A tail makes the same balance point safe.
         let json = wing(&format!("{WING}{TAIL}").replace("cg=0.3", "cg=0.6"), "").expect("works");
         assert!(field(&json, "margin") > 0.0);
+    }
+
+    #[test]
+    fn improving_again_counts_up() {
+        assert_eq!(improved_name("NACA 2412"), "NACA 2412 improved");
+        assert_eq!(improved_name("NACA 2412 improved"), "NACA 2412 improved 2");
+        assert_eq!(
+            improved_name("NACA 2412 improved 2"),
+            "NACA 2412 improved 3"
+        );
+    }
+
+    #[test]
+    fn an_improved_airfoil_works_like_any_other_file() {
+        let json = improved("code=2412", "").expect("should work");
+        let (_, text) = json.split_once("\"file\":\"").expect("file");
+        let text = text.trim_end_matches("\"}").replace("\\n", "\n");
+        let drag = |query: &str, file: &str| {
+            let json = airfoil(query, file).expect("should work");
+            field(&json, "cl") / field(&json, "cd")
+        };
+        let air = "&re=1000000&mach=0&alpha=5";
+        assert!(drag(air, &text) > 1.2 * drag(&format!("code=2412{air}"), ""));
+        assert!(json.contains("\"name\":\"NACA 2412 improved\""));
     }
 
     #[test]

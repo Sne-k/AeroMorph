@@ -94,6 +94,7 @@ fn answer(mut stream: TcpStream, port: u16) -> io::Result<()> {
                 "/" => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
                 "/api/airfoil" => reply(api::airfoil(query, &file)),
                 "/api/examples" => reply(Ok(api::examples())),
+                "/api/improve" => reply(api::improved(query, &file)),
                 "/api/wing" => reply(api::wing(query, &file)),
                 _ => ("404 Not Found", "text/plain", "not found".to_string()),
             }

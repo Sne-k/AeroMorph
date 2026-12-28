@@ -101,6 +101,9 @@ Save keeps a plane as a small file, including any airfoil file it uses, and Open
 it back. The Examples menu has a two-seat trainer, a glider and a model plane to start
 from; they are the files in [`planes`](planes).
 
+**Improve**, next to each airfoil, searches for a similar shape with more lift for its
+drag. It takes a few seconds, and the result can be saved or used in the 3D plane tab.
+
 Airfoils and wings take a NACA code or an airfoil file: the small text files of coordinates,
 usually ending in `.dat`, that airfoil collections publish. The Selig and Lednicer
 layouts both work. `joukowski.dat` is a sample to try.
@@ -160,6 +163,14 @@ the outline is redrawn as the smoothest curve that stays, on average, within tha
 rounding (a Reinsch smoothing spline). Larger bumps are kept and reported, and a
 slightly open back edge is closed.
 
+The Improve button comes from a separate research project,
+[airfoil-geometry-optimization](https://github.com/Sne-k/airfoil-geometry-optimization).
+Its neural network learned from about 10,000 designs analysed with XFOIL, so it can judge
+a shape at once. AeroMorph searches with it (differential evolution on the 14 weights of
+a CST shape), then works out the 20 most promising shapes with its own methods. The new
+shape may not be thinner, have more waves in its surface, or tip nose-down much more.
+Airfoils too unlike the 24 that the network learned from are refused.
+
 There are no dependencies beyond the Rust standard library.
 
 ## Accuracy and limits
@@ -180,6 +191,14 @@ airfoil is within 6% of thin airfoil theory, and the air pushed down onto a dist
 tail is within 4% of a separate calculation. Refining the grid moves the neutral
 point by about 0.4% of the chord.
 
+The Improve button was tried on nine airfoils and the results analysed with XFOIL, which
+AeroMorph itself does not use. All nine were better, with an average of the best
+lift-to-drag ratios in clean and in disturbed flow 18 to 41% higher. For two of them the
+ratio in disturbed flow alone got worse.
+
+- Improve works at a Reynolds number of 1,000,000 and low speed only. A better airfoil
+  does not always make a better plane: the plane may need its tail angle or balance
+  point changed to fly where the new airfoil is at its best.
 - Planes are a wing and a horizontal tail only. A body, fin or propeller is left out;
   a body usually makes a plane less stable. Only pitching is checked, not turning or
   rolling.

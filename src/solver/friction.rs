@@ -54,9 +54,18 @@ pub struct Station {
 }
 
 pub fn analyze(wing: &Wing, alpha: f64, reynolds: f64) -> Friction {
+    analyze_tripped(wing, alpha, reynolds, None)
+}
+
+/// Like [`analyze`], but the layer turns turbulent at `trip` at the latest, as a
+/// fraction of the chord. Dirt, rain and rivets do this to real wings.
+pub fn analyze_tripped(wing: &Wing, alpha: f64, reynolds: f64, trip: Option<f64>) -> Friction {
     let speeds = wing.surface_speeds(alpha);
     let (upper, lower) = stations(wing.outline(), &speeds);
-    let (upper, lower) = (follow(&upper, reynolds), follow(&lower, reynolds));
+    let (upper, lower) = (
+        follow_tripped(&upper, reynolds, trip),
+        follow_tripped(&lower, reynolds, trip),
+    );
     let lifts_off = |side: &Side| side.separation.is_some_and(|x| x < HARMLESS_SEPARATION_X);
     Friction {
         cd: (!lifts_off(&upper) && !lifts_off(&lower)).then_some(upper.drag + lower.drag),
@@ -101,6 +110,10 @@ fn stations(outline: &[Point], speeds: &[f64]) -> (Vec<Station>, Vec<Station>) {
 /// Follows the layer along one surface. Speeds are relative to the oncoming air
 /// and lengths to the chord.
 pub fn follow(stations: &[Station], reynolds: f64) -> Side {
+    follow_tripped(stations, reynolds, None)
+}
+
+fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Side {
     // Going round the nose, x can fall before it rises, so look from the back.
     let end = stations
         .iter()
@@ -137,6 +150,13 @@ pub fn follow(stations: &[Station], reynolds: f64) -> Side {
         let limit = 1.174 * (1.0 + 22_400.0 / along) * along.powf(0.46);
         let margin_before = margin;
         margin = (across / limit).max(steepness / -0.09) - 1.0;
+        // Going round the nose does not count; the layer has to be heading back.
+        if let Some(trip) = trip
+            && i > 0
+            && p.x > stations[i - 1].x
+        {
+            margin = margin.max(p.x / trip - 1.0);
+        }
         if margin >= 0.0 {
             // Placing the change between stations keeps the drag from jumping
             // as the angle varies.

@@ -145,6 +145,20 @@ impl Wing {
         self.panels.iter().map(mix).collect()
     }
 
+    /// The nose-up moment coefficient about the quarter chord, if air could not be
+    /// compressed.
+    pub fn moment(&self, alpha: f64) -> f64 {
+        self.outline
+            .windows(2)
+            .zip(self.surface_speeds(alpha))
+            .map(|(ends, speed)| {
+                let (a, b) = (ends[0], ends[1]);
+                let cp = 1.0 - speed * speed;
+                cp * ((0.5 * (a.x + b.x) - 0.25) * (b.x - a.x) + 0.5 * (a.y + b.y) * (b.y - a.y))
+            })
+            .sum()
+    }
+
     /// The angle that gives this lift coefficient, if air could not be compressed.
     /// `None` if no angle does.
     pub fn angle_for_lift(&self, cl: f64) -> Option<f64> {
@@ -239,7 +253,7 @@ impl Panel {
 
 /// Gaussian elimination with partial pivoting, for two right-hand sides at once.
 /// `None` if there is no unique solution.
-pub(super) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
+pub(crate) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
     let n = b.len();
     for col in 0..n {
         let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;

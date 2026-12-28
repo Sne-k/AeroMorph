@@ -32,7 +32,7 @@ main[hidden] { display: none; }
 @media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); } }
 form, .card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
 form { padding: 14px; align-self: start; }
-fieldset { border: 0; padding: 0; margin: 0 0 16px; }
+fieldset { min-width: 0; border: 0; padding: 0; margin: 0 0 16px; }
 legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
 [hidden] { display: none !important; }
 label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
@@ -95,6 +95,7 @@ details p { margin: 6px 0; max-width: 75ch; }
       <div id="foils"></div>
       <div class="actions"><button type="button" class="small" id="add">Add NACA code</button>
       <button type="button" class="small" id="open-foil">Open airfoil file</button></div>
+      <p class="hint"><strong>Improve</strong> searches for a similar shape with more lift for its drag, at a Reynolds number of 1,000,000.</p>
       <p class="hint">NACA codes: the first digit is how curved, the second is where, and the last two are the thickness in %.</p>
       <p class="hint">Files: coordinates as text, usually ending in .dat or .txt.</p>
     </fieldset>
@@ -112,8 +113,13 @@ details p { margin: 6px 0; max-width: 75ch; }
   </form>
   <div class="results">
     <p class="message" role="status"></p>
+    <section class="card wide" id="improved" hidden><h2></h2><p class="verdict"></p><div class="scroll"><table></table></div>
+      <p class="hint"></p>
+      <div class="actions" style="margin-top:12px"><button type="button" class="small" id="improved-wing">Use in 3D plane</button>
+      <button type="button" class="small" id="improved-save">Save airfoil file</button>
+      <button type="button" class="small" id="improved-close">Close</button></div></section>
     <section class="card wide"><h2>Shape</h2><div data-chart="shape"></div></section>
-    <section class="card wide"><h2 data-title="table"></h2><div class="scroll"><table></table></div></section>
+    <section class="card wide"><h2 data-title="table"></h2><div class="scroll"><table id="compared"></table></div></section>
     <section class="card"><h2 data-title="cp"></h2><div data-chart="cp"></div></section>
     <section class="card"><h2>Lift against angle</h2><div data-chart="lift"></div></section>
     <section class="card"><h2>Lift against drag</h2><div data-chart="polar"></div></section>
@@ -339,7 +345,7 @@ const foils = live(foilPanel, async isLatest => {
   $("[data-chart=shape]", foilPanel).innerHTML = `<svg viewBox="-0.02 ${-top - 0.02} 1.04 ${top - low + 0.04}" style="max-height:200px" role="img" aria-label="Outlines of ${answers.map(a => a.name).join(", ")}">` +
     answers.map((a, i) => `<path d="M${a.outline.map(p => `${p[0]} ${-p[1]}`).join("L")}" fill="none" stroke="${COLORS[i]}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`).join("") + "</svg>";
 
-  $("table", foilPanel).innerHTML = "<tr><th>Airfoil</th><th>Lift (CL)</th><th>Drag (CD)</th><th>Lift / drag</th><th>Turbulent from, top</th><th>Turbulent from, bottom</th></tr>" +
+  $("#compared").innerHTML = "<tr><th>Airfoil</th><th>Lift (CL)</th><th>Drag (CD)</th><th>Lift / drag</th><th>Turbulent from, top</th><th>Turbulent from, bottom</th></tr>" +
     answers.map((a, i) => `<tr><td><span class="dot" style="background:${COLORS[i]}"></span>${a.name}</td><td>${fixed(a.cl, 3)}</td><td>${fixed(a.cd, 4)}</td><td>${fixed(a.cd && a.cl / a.cd, 1)}</td><td>${fixed(a.upperTransition * 100, 0)}%</td><td>${fixed(a.lowerTransition * 100, 0)}%</td></tr>`).join("");
   put("cp", { series: series(a => a.pressure.map(p => [Math.max(p[0], 0), p[1]])), x: "Position from the front (0 to 1)", y: "Pressure (CP), low at top", flip: true, digits: [2, 2] });
   put("lift", { series: series(a => a.polar.map(p => [p[0], p[1]])), x: "Angle (°)", y: "Lift (CL)", mark: s => [alpha, s.a.cl] });
@@ -347,19 +353,51 @@ const foils = live(foilPanel, async isLatest => {
   put("ratio", { series: series(a => a.polar.map(p => [p[0], p[2] && p[1] / p[2]])), x: "Angle (°)", y: "Lift / drag", digits: [1, 1], mark: s => [alpha, s.a.cd && s.a.cl / s.a.cd] });
   done(foilPanel, answers.flatMap(a => [a.shapeNote, a.note].filter(Boolean).map(note => `${a.name}: ${note}`)).join(" "));
 });
+let improving = null;
 function drawShapes() {
-  $("#foils").innerHTML = shapes.map((shape, i) => `<div class="foil"><span class="dot" style="background:${COLORS[i]}"></span>${shape.file ? '<span class="filename"></span>' : `<input maxlength="4" inputmode="numeric" aria-label="Airfoil ${i + 1}">`}<button type="button" class="small" ${shapes.length < 2 ? "disabled" : ""} aria-label="Remove airfoil ${i + 1}">✕</button></div>`).join("");
+  $("#foils").innerHTML = shapes.map((shape, i) => `<div class="foil"><span class="dot" style="background:${COLORS[i]}"></span>${shape.file ? '<span class="filename"></span>' : `<input maxlength="4" inputmode="numeric" aria-label="Airfoil ${i + 1}">`}<button type="button" class="small improve" ${improving || shapes.length >= COLORS.length ? "disabled" : ""} title="${shapes.length >= COLORS.length ? "Remove an airfoil first to make room" : "Find a better version of this shape"}">${improving === shape ? "Searching…" : "Improve"}</button><button type="button" class="small remove" ${shapes.length < 2 ? "disabled" : ""} aria-label="Remove airfoil ${i + 1}">✕</button></div>`).join("");
   document.querySelectorAll("#foils .foil").forEach((row, i) => {
     const shape = shapes[i], input = $("input", row);
     if (shape.file) { const name = $(".filename", row); name.textContent = name.title = shape.file.label; }
     else { input.value = shape.code; input.oninput = () => { shape.code = input.value; }; }
-    $("button", row).onclick = () => { shapes.splice(i, 1); drawShapes(); foils.later(); };
+    $(".remove", row).onclick = () => { shapes.splice(i, 1); drawShapes(); foils.later(); };
+    $(".improve", row).onclick = () => improve(shape);
   });
   $("#add").disabled = $("#open-foil").disabled = shapes.length >= COLORS.length;
 }
 function addShape(shape) { if (shapes.length < COLORS.length) { shapes.push(shape); drawShapes(); foils.later(); } }
 $("#add").onclick = () => addShape({ code: ["4412", "0015", "2412", "0012"].find(c => !shapes.some(s => s.code === c)) || "4415" });
 $("#open-foil").onclick = () => openFile(foilPanel, file => addShape({ file }));
+
+// ---- improving an airfoil
+let improved = null;
+async function improve(shape) {
+  improving = shape; drawShapes();
+  const { code, file } = shape;
+  try {
+    const a = await ask("improve", { code: file ? "" : code.trim() }, file);
+    improved = { label: a.name, text: a.file };
+    const gain = (b, c) => `${c >= b ? "+" : "−"}${fixed(Math.abs(c / b - 1) * 100, 0)}%`;
+    const row = (name, key, n) => `<tr><td>${name}</td><td>${fixed(a.before[key], n)}</td><td>${fixed(a.after[key], n)}</td><td>${key === "moment" ? "" : gain(a.before[key], a.after[key])}</td></tr>`;
+    const card = $("#improved");
+    $("h2", card).textContent = a.name;
+    $(".verdict", card).innerHTML = `<strong>${gain(a.before.score, a.after.score)} lift for its drag</strong>` +
+      (a.doubtful ? "The neural network and AeroMorph's own calculation disagree about this one more than usual, so treat it with extra care." : "The neural network suggested it, and AeroMorph's own calculation agrees that it is better.");
+    $("table", card).innerHTML = "<tr><th>Best lift / drag</th><th>Before</th><th>After</th><th>Change</th></tr>" +
+      row("Clean wing", "smooth", 1) + row("Dirty or wet wing", "disturbed", 1) + row("Average of the two", "score", 1) + row("Average the network expects", "expected", 1) + row("Nose-up moment at 0°", "moment", 3);
+    $(".hint", card).textContent = `At a Reynolds number of 1,000,000. The new shape is no thinner, and its surface is no wavier. Trust check: the most similar airfoil the network learned from is ${a.nearest}, at a distance of ${a.distance} (limit ${a.limit}).`;
+    card.hidden = false;
+    improving = null; addShape({ file: improved });
+  } catch (e) {
+    $(".message", foilPanel).textContent = `${file ? file.label : code || "Empty code"}: ${e.message}`;
+  } finally { improving = null; drawShapes(); }
+}
+$("#improved-close").onclick = () => { $("#improved").hidden = true; };
+$("#improved-wing").onclick = () => { useWingFile(improved); changed(); select($("#tab-wing")); };
+$("#improved-save").onclick = async () => {
+  try { $(".message", foilPanel).textContent = await saveFile(improved.label, ".dat", "Airfoil file", "text/plain", improved.text); }
+  catch (e) { if (e.name !== "AbortError") $(".message", foilPanel).textContent = `Not saved: ${e.message}`; }
+};
 
 // ---- wing tab
 const wingPanel = $("#wing"), canvas = $("canvas");
@@ -472,19 +510,22 @@ async function usePlane(plane, status) {
   useWingFile(airfoil ? { label: airfoil.label, text: airfoil.text } : null);
   unsaved = false; planeStatus(status);
 }
+// Returns a sentence saying where the file went. Fails with an AbortError if the user changes their mind.
+async function saveFile(title, ending, description, type, text) {
+  const name = (title.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "file") + ending;
+  if (window.showSaveFilePicker) {
+    const target = await showSaveFilePicker({ suggestedName: name, types: [{ description, accept: { [type]: [ending] } }] });
+    const out = await target.createWritable(); await out.write(text); await out.close();
+    return `Saved as ${target.name}.`;
+  }
+  const link = document.createElement("a"), address = URL.createObjectURL(new Blob([text], { type }));
+  link.href = address; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(address), 10000);
+  return `Saved as ${name} in your downloads folder.`;
+}
 $("#save-plane").onclick = async () => {
   try {
-    const plane = readPlane(), text = JSON.stringify(plane, null, 2) + "\n";
-    const name = (plane.title.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "plane") + ".json";
-    if (window.showSaveFilePicker) {
-      const target = await showSaveFilePicker({ suggestedName: name, types: [{ description: "AeroMorph plane", accept: { "application/json": [".json"] } }] });
-      const out = await target.createWritable(); await out.write(text); await out.close();
-      planeStatus(`Saved as ${target.name}.`);
-    } else {
-      const link = document.createElement("a"), address = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-      link.href = address; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(address), 10000);
-      planeStatus(`Saved as ${name} in your downloads folder.`);
-    }
+    const plane = readPlane();
+    planeStatus(await saveFile(plane.title, ".json", "AeroMorph plane", "application/json", JSON.stringify(plane, null, 2) + "\n"));
     unsaved = false;
   } catch (e) { if (e.name !== "AbortError") planeStatus(`Not saved: ${e.message}`); }
 };
