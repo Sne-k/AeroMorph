@@ -325,3 +325,16 @@ fn damaged_files_never_crash() {
         }
     }
 }
+
+/// Some published outlines zigzag slightly around a surface that always curves the
+/// same way, which still makes the pressure jagged.
+#[test]
+fn a_slight_zigzag_is_reported() {
+    let mut points = naca("4412").outline(30);
+    for (i, p) in points.iter_mut().enumerate() {
+        if (0.03..0.97).contains(&p.x) {
+            p.y += if i % 2 == 0 { 0.0003 } else { -0.0003 };
+        }
+    }
+    assert!(load(&selig(&points, 5)).notes[0].contains("bumpy"));
+}

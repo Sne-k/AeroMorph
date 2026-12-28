@@ -196,30 +196,57 @@ impl FileAirfoil {
         Ok(())
     }
 
-    /// Whether either surface keeps switching between curving in and out.
-    /// Real designs do so once or twice at most.
+    /// Whether either surface keeps switching between curving in and out, or between
+    /// curving more and less. Real designs do so a few times at most.
     fn is_bumpy(&self) -> bool {
-        // Wide enough not to notice leftover rounding.
-        const STEP: f64 = 0.03;
-        // Weaker bends than this do not matter.
-        const CLEAR: f64 = 0.2;
         [Side::Lower, Side::Upper].into_iter().any(|side| {
-            let y = |x: f64| self.surface(x, side).y;
+            // Wide enough not to notice leftover rounding.
             let mut switches = 0;
             let mut last = 0.0;
-            for i in 10..=90 {
-                let x = f64::from(i) / 100.0;
-                let bend = (y(x + STEP) - 2.0 * y(x) + y(x - STEP)) / (STEP * STEP);
-                if bend.abs() > CLEAR {
+            for bend in self.bends(side, 0.03) {
+                // Weaker bends than this do not matter.
+                if bend.abs() > 0.2 {
                     if bend * last < 0.0 {
                         switches += 1;
                     }
                     last = bend;
                 }
             }
-            switches > 3
+            // Close enough to see bumps from one point of the file to the next.
+            switches > 3 || swings(&self.bends(side, 0.015), 0.8) > 6
         })
     }
+
+    /// How strongly a surface curves at places along the chord, measured over `step`.
+    fn bends(&self, side: Side, step: f64) -> Vec<f64> {
+        let y = |x: f64| self.surface(x, side).y;
+        (20..=180)
+            .map(|i| f64::from(i) / 200.0)
+            .map(|x| (y(x + step) - 2.0 * y(x) + y(x - step)) / (step * step))
+            .collect()
+    }
+}
+
+/// How often the values turn round, between rising and falling, by at least `clear`.
+fn swings(values: &[f64], clear: f64) -> usize {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut rising = None;
+    let mut count = 0;
+    for &value in values {
+        low = low.min(value);
+        high = high.max(value);
+        let turned = if rising != Some(true) && value - low >= clear {
+            Some(true)
+        } else if rising != Some(false) && high - value >= clear {
+            Some(false)
+        } else {
+            continue;
+        };
+        count += usize::from(rising.is_some());
+        rising = turned;
+        (low, high) = (value, value);
+    }
+    count
 }
 
 struct RawFile {

@@ -224,6 +224,9 @@ lower. Morphing says nothing about how to build a wing that bends, or the force 
 NACA shapes saved to files and loaded again give the same lift as their codes to
 within 0.002. Drag is usually within 2%, and 6% at worst.
 
+Eleven published airfoil files, in both layouts, were loaded and compared with XFOIL. All of
+them work. One, the FX 63-137, has a slightly wavy outline and is reported as bumpy.
+
 - Shapes with an extremely thin back edge are less accurate: lift is 2 to 3% high on
   a Joukowski airfoil, which has an exact solution.
 - Angles are measured from the horizontal of the airfoil file.
