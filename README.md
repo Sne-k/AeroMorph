@@ -203,13 +203,17 @@ tail is within 4% of a separate calculation. Refining the grid moves the neutral
 point by about 0.4% of the chord.
 
 For sideways slips, solving a whole plane at a small real slip gives the same answers as
-the shortcut of solving half of it, to within 1%. The push on a fin by itself is 2 to 7%
-below Helmbold's formula for aspect ratios from 1 to 4. The roll caused by dihedral is
-below lifting-line theory, by 14% at an aspect ratio of 6 and 4% at 20, because that
+the shortcut of solving half of it, to within 1% for the two-seat trainer and for flat
+wings. With strong sweep, twist and a curved airfoil together, the wing's own small side
+force and yaw differ by about 15%, and its roll by 1%. The push on a fin by itself is 2
+to 7% below Helmbold's formula for aspect ratios from 1 to 4. The roll caused by dihedral
+is below lifting-line theory, by 14% at an aspect ratio of 6 and 4% at 20, because that
 theory ignores the front-to-back spread of lift. The roll caused by lift on a straight
-wing is within 10% of Weissinger's theory (NACA TN 3605), which itself gives more than
-some wind-tunnel tests. The small yaw of the wing itself has not been checked against
-separate theory or tests.
+wing is within 10% of an estimate after Weissinger for aspect ratios from 2 to 6. For
+longer wings, where this roll is small, the two drift apart: at 10 it is 0.036 against
+0.025 per unit of lift coefficient. The yaw of the wing itself is about twice what a
+simple formula gives. In the examples it is 0.003 to 0.006, against 0.06 to 0.09 from
+the fin.
 
 The loss of lift to the slowed air was set by comparison with XFOIL, which AeroMorph
 itself does not use, on half of 30 airfoils and checked on the other half. It removes more

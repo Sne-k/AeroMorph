@@ -375,7 +375,9 @@ fn dihedral_rolls_the_plane_out_of_a_slip() {
     }
 }
 
-/// Weissinger's result for straight wings, as given in NACA TN 3605.
+/// An estimate after Weissinger for straight, untapered wings: the vortices along the
+/// surface give 1.5 / (2 x aspect ratio), and the bent wake takes off 0.05, the correction
+/// described in NACA TN 3605. For longer wings the two nearly cancel and agree less well.
 #[test]
 fn flat_wings_that_lift_also_roll_out_of_a_slip() {
     for aspect_ratio in [2.0, 3.0, 4.0, 6.0] {
