@@ -54,7 +54,7 @@ pub fn fit(outline: &[Point]) -> Option<(Weights, f64)> {
     {
         // Least squares: set the slope of the squared miss to zero.
         let mut matrix = vec![vec![0.0; N]; N];
-        let mut rhs = vec![[0.0; 2]; N];
+        let mut rhs = vec![[0.0]; N];
         let rows = || points.iter().map(|p| (basis(p.x.clamp(0.0, 1.0)), p.y));
         for (row, y) in rows() {
             for i in 0..N {
@@ -65,7 +65,7 @@ pub fn fit(outline: &[Point]) -> Option<(Weights, f64)> {
             }
         }
         let solution = crate::solver::panel::solve_linear(matrix, rhs)?;
-        for (weight, [value, _]) in part.iter_mut().zip(solution) {
+        for (weight, [value]) in part.iter_mut().zip(solution) {
             *weight = value;
         }
         for ((row, y), p) in rows().zip(points) {

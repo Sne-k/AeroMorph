@@ -30,8 +30,8 @@ pub fn rate(weights: &Weights) -> Option<Rating> {
         (-4..=24)
             .filter_map(|half| {
                 let alpha = (0.5 * f64::from(half)).to_radians();
-                let cd = friction::analyze_tripped(&wing, alpha, REYNOLDS, trip).cd?;
-                Some(wing.solve_incompressible(alpha).cl / cd)
+                let friction = friction::analyze_coupled(&wing, alpha, REYNOLDS, trip);
+                Some(friction.cl / friction.cd?)
             })
             .fold(None, |best: Option<f64>, v| {
                 Some(best.map_or(v, |b| b.max(v)))

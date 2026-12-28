@@ -5,10 +5,11 @@
 //! then turbulent (Head) once Michel's rule says it has tripped or the smooth layer
 //! lifts off. Squire and Young's formula turns its thickness at the back into drag.
 //!
-//! The layer does not push back on the outer flow, so lift is still frictionless, and
-//! nothing can be said once the turbulent layer lifts off well before the back.
+//! The layer also pushes the outer flow off the skin, more on top than below, as if the
+//! wing were bent a little flatter. [`analyze_coupled`] works out the lift that costs.
+//! Nothing can be said once the turbulent layer lifts off well before the back.
 
-use super::panel::Wing;
+use super::panel::{BENDS, Wing, bend_places};
 use crate::geometry::Point;
 
 /// The outer flow stops dead at the very back, which the real one does not,
@@ -19,22 +20,40 @@ const HARMLESS_SEPARATION_X: f64 = 0.9;
 /// The shape factor at which a turbulent layer lifts off.
 const SEPARATED_H: f64 = 2.4;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// How much of the slowed air's thickness bends the flow, and how fast the slow wake
+/// thickens behind a layer about to lift off. Both were set by comparing lift with
+/// XFOIL for half of 30 airfoils and their improved versions, and hold for the rest.
+const BENDING: f64 = 0.5;
+const WAKE_GROWTH: f64 = 0.1;
+/// The steepest bend the method is trusted with.
+const MAX_BEND: f64 = 0.3;
+const ROUNDS: usize = 40;
+/// A wing that loses more lift than this is stalling, whatever the layer says.
+const MAX_LOSS: f64 = 0.4;
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Friction {
     /// `None` if the air lifts off the wing too early for a sensible answer.
     pub cd: Option<f64>,
+    /// Lift coefficient if air could not be compressed.
+    pub cl: f64,
     pub upper: Side,
     pub lower: Side,
 }
 
 /// Positions are fractions of the chord from the front.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Side {
     /// Where the layer turns turbulent; 1 if it never does.
     pub transition: f64,
     /// Where the turbulent layer lifts off, if it does.
     pub separation: Option<f64>,
     drag: f64,
+    /// Position, and how far the slowed air pushes the outer flow off the surface,
+    /// up to where the layer lifts off.
+    displacement: Vec<[f64; 2]>,
+    /// The shape factor where the layer was last followed.
+    last_shape: f64,
 }
 
 impl Side {
@@ -54,24 +73,137 @@ pub struct Station {
 }
 
 pub fn analyze(wing: &Wing, alpha: f64, reynolds: f64) -> Friction {
-    analyze_tripped(wing, alpha, reynolds, None)
+    let still = [0.0; BENDS];
+    let (upper, lower, cl) = layers(wing, alpha, reynolds, None, &still);
+    Friction::new(upper, lower, cl)
 }
 
-/// Like [`analyze`], but the layer turns turbulent at `trip` at the latest, as a
-/// fraction of the chord. Dirt, rain and rivets do this to real wings.
-pub fn analyze_tripped(wing: &Wing, alpha: f64, reynolds: f64, trip: Option<f64>) -> Friction {
-    let speeds = wing.surface_speeds(alpha);
+/// Like [`analyze`], but includes the lift lost to the slowed air. With `trip`, the layer
+/// turns turbulent there at the latest, as a fraction of the chord. Dirt, rain and rivets
+/// do this to real wings.
+pub fn analyze_coupled(wing: &Wing, alpha: f64, reynolds: f64, trip: Option<f64>) -> Friction {
+    let surfaces = Surfaces::new(wing.outline());
+    let mut bends = [0.0; BENDS];
+    let (mut upper, mut lower, mut cl) = layers(wing, alpha, reynolds, trip, &bends);
+    // The layer bends the flow and the flow shapes the layer, so go back and forth
+    // until they agree, in smaller steps if they take long.
+    for round in 0..ROUNDS {
+        let step = if round < 12 { 0.5 } else { 0.15 };
+        let above = push(&surfaces.upper, &upper);
+        let below = push(&surfaces.lower, &lower);
+        for (i, bend) in bends.iter_mut().enumerate() {
+            let target = (BENDING * (above[i] - below[i])).clamp(-MAX_BEND, MAX_BEND);
+            *bend += step * (target - *bend);
+        }
+        let next = layers(wing, alpha, reynolds, trip, &bends);
+        if !(next.2.is_finite() && (next.0.drag + next.1.drag).is_finite()) {
+            // Keep the last sensible answer, but do not vouch for its drag.
+            let mut result = Friction::new(upper, lower, cl);
+            result.cd = None;
+            return result;
+        }
+        let change = (next.2 - cl).abs();
+        (upper, lower, cl) = next;
+        if round >= 3 && change < 1e-3 {
+            break;
+        }
+    }
+    let mut result = Friction::new(upper, lower, cl);
+    if (wing.solve_incompressible(alpha).cl - cl).abs() > MAX_LOSS {
+        result.cd = None;
+    }
+    result
+}
+
+/// The layers on both surfaces and the lift, with the flow bent by this much.
+fn layers(
+    wing: &Wing,
+    alpha: f64,
+    reynolds: f64,
+    trip: Option<f64>,
+    bends: &[f64; BENDS],
+) -> (Side, Side, f64) {
+    let (speeds, cl) = wing.bent(alpha, bends);
     let (upper, lower) = stations(wing.outline(), &speeds);
-    let (upper, lower) = (
+    (
         follow_tripped(&upper, reynolds, trip),
         follow_tripped(&lower, reynolds, trip),
-    );
-    let lifts_off = |side: &Side| side.separation.is_some_and(|x| x < HARMLESS_SEPARATION_X);
-    Friction {
-        cd: (!lifts_off(&upper) && !lifts_off(&lower)).then_some(upper.drag + lower.drag),
-        upper,
-        lower,
+        cl,
+    )
+}
+
+impl Friction {
+    fn new(upper: Side, lower: Side, cl: f64) -> Self {
+        let lifts_off = |side: &Side| side.separation.is_some_and(|x| x < HARMLESS_SEPARATION_X);
+        Self {
+            cl,
+            cd: (!lifts_off(&upper) && !lifts_off(&lower)).then_some(upper.drag + lower.drag),
+            upper,
+            lower,
+        }
     }
+}
+
+/// Both surfaces from front to back, as position and height counted outwards.
+struct Surfaces {
+    upper: Vec<[f64; 2]>,
+    lower: Vec<[f64; 2]>,
+}
+
+impl Surfaces {
+    fn new(outline: &[Point]) -> Self {
+        let middle = outline.len() / 2;
+        Self {
+            upper: outline[middle..].iter().map(|p| [p.x, p.y]).collect(),
+            lower: outline[..=middle]
+                .iter()
+                .rev()
+                .map(|p| [p.x, -p.y])
+                .collect(),
+        }
+    }
+}
+
+/// The value at `x` on a line through points that run from front to back.
+fn interpolate(line: &[[f64; 2]], x: f64) -> f64 {
+    let after = line.iter().position(|p| p[0] >= x);
+    match after {
+        None => line[line.len() - 1][1],
+        Some(0) => line[0][1],
+        Some(i) => {
+            let ([x0, y0], [x1, y1]) = (line[i - 1], line[i]);
+            y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+        }
+    }
+}
+
+/// How steeply the slowed air pushes the outer flow away from one surface, at each
+/// place where the flow can be bent.
+fn push(surface: &[[f64; 2]], side: &Side) -> [f64; BENDS] {
+    let Some(&[last_x, last]) = side.displacement.last() else {
+        return [0.0; BENDS];
+    };
+    let height = |x: f64| interpolate(surface, x);
+    let slope = (height(last_x) - height(last_x - 0.01)) / 0.01;
+    let near_lift_off = ((side.last_shape - 1.4) / (SEPARATED_H - 1.4)).clamp(0.0, 1.0);
+    let thickness = |x: f64| {
+        if x <= last_x {
+            return interpolate(&side.displacement, x);
+        }
+        // The outer flow carries on in a straight line instead of following the skin.
+        let ahead = x - last_x;
+        let gap = (height(last_x) + slope * ahead - height(x)).max(0.0);
+        last + gap + WAKE_GROWTH * near_lift_off * ahead
+    };
+    let places = bend_places();
+    std::array::from_fn(|i| {
+        let before = if i == 0 { 0.0 } else { places[i - 1] };
+        let from = 0.5 * (before + places[i]);
+        let to = places
+            .get(i + 1)
+            .map_or(1.0, |next| 0.5 * (places[i] + next));
+        (thickness(to) - thickness(from)) / (to - from)
+    })
 }
 
 /// Splits the surface where the air does, and measures each side from there.
@@ -131,6 +263,7 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
     let mut shape = 2.6;
     // How close the layer is to turning turbulent: it does when this reaches zero.
     let (mut margin, mut start) = (-1.0, None);
+    let mut displacement = Vec::with_capacity(stations.len());
     for (i, p) in stations.iter().enumerate() {
         if i > 0 {
             let q = stations[i - 1];
@@ -172,6 +305,7 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
             start = Some((place, i));
             break;
         }
+        displacement.push([p.x, theta * shape]);
     }
     let last = stations[stations.len() - 1];
     let Some((place, next)) = start else {
@@ -179,6 +313,8 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
             transition: 1.0,
             separation: None,
             drag: squire_young(theta, shape, last.speed),
+            displacement,
+            last_shape: shape,
         };
     };
 
@@ -220,16 +356,21 @@ fn follow_tripped(stations: &[Station], reynolds: f64, trip: Option<f64>) -> Sid
                         transition,
                         separation: Some(a.x),
                         drag: squire_young(theta, shape, a.speed),
+                        displacement,
+                        last_shape: shape,
                     };
                 }
             }
         }
+        displacement.push([b.x, theta * shape]);
         a = b;
     }
     Side {
         transition,
         separation: None,
         drag: squire_young(theta, shape, last.speed),
+        displacement,
+        last_shape: shape,
     }
 }
 

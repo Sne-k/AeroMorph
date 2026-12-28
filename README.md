@@ -103,6 +103,9 @@ from; they are the files in [`planes`](planes).
 
 **Improve**, next to each airfoil, searches for a similar shape with more lift for its
 drag. It takes a few seconds, and the result can be saved or used in the 3D plane tab.
+A slider then **morphs** the original into the new shape. The charts follow, and another
+shows the best lift-to-drag ratio along the way, for a clean and for a dirty or wet wing.
+Any shape in between can be saved or used too.
 
 Airfoils and wings take a NACA code or an airfoil file: the small text files of coordinates,
 usually ending in `.dat`, that airfoil collections publish. The Selig and Lednicer
@@ -153,7 +156,8 @@ The app uses the same panel method and adds two more:
 
 - **Friction drag:** the thin layer of slowed air is followed along the surface with
   Thwaites' method, Michel's transition rule and Head's method, and the
-  Squire-Young formula turns the result into drag.
+  Squire-Young formula turns the result into drag. In the Airfoil tab and in Improve,
+  the layer also bends the flow, which costs some lift.
 - **3D planes:** a vortex lattice of 8 by 24 cells on each half of the wing and 8 by
   12 on each half of the tail, solved together so that the tail feels the air the
   wing pushes down. Friction is added strip by strip from the airfoils.
@@ -169,6 +173,7 @@ Its neural network learned from about 10,000 designs analysed with XFOIL, so it 
 a shape at once. AeroMorph searches with it (differential evolution on the 14 weights of
 a CST shape), then works out the 20 most promising shapes with its own methods. The new
 shape may not be thinner, have more waves in its surface, or tip nose-down much more.
+By AeroMorph's own calculation, it may not lose out in disturbed air either.
 Airfoils too unlike the 24 that the network learned from are refused.
 
 There are no dependencies beyond the Rust standard library.
@@ -191,10 +196,21 @@ airfoil is within 6% of thin airfoil theory, and the air pushed down onto a dist
 tail is within 4% of a separate calculation. Refining the grid moves the neutral
 point by about 0.4% of the chord.
 
-The Improve button was tried on nine airfoils and the results analysed with XFOIL, which
-AeroMorph itself does not use. All nine were better, with an average of the best
-lift-to-drag ratios in clean and in disturbed flow 18 to 41% higher. For two of them the
-ratio in disturbed flow alone got worse.
+The loss of lift to the slowed air was set by comparison with XFOIL, which AeroMorph
+itself does not use, on half of 30 airfoils and checked on the other half. It removes more
+than half of the average error in lift, which is still slightly high. 3D planes do not
+include it.
+
+The Improve button was tried on the same 30 airfoils and the results analysed with XFOIL.
+It offered 20 new shapes. Nineteen were better, with an average of the best lift-to-drag
+ratios in clean and in disturbed flow 17 to 53% higher, and XFOIL gave no consistent answer
+for the other. In disturbed flow alone, two of them were about 6% worse. For nine airfoils
+it found nothing that passed its own checks, although better shapes exist for some of them,
+such as the Clark Y. One was too unlike those the network knows.
+
+Morphing a NACA 2412 into a design from the research project follows the same trend as the
+XFOIL results published there, but AeroMorph's ratios for a clean wing are about 15 to 20%
+lower. Morphing says nothing about how to build a wing that bends, or the force it takes.
 
 - Improve works at a Reynolds number of 1,000,000 and low speed only. A better airfoil
   does not always make a better plane: the plane may need its tail angle or balance

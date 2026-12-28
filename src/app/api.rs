@@ -135,8 +135,12 @@ pub fn airfoil(query: &str, file: &str) -> Result<String, String> {
     // Lift, drag and, where something is missing, why.
     let solve = |degrees: f64| {
         let alpha = degrees.to_radians();
-        let friction = friction::analyze(&wing, alpha, reynolds);
-        let solution = panel::solve(&wing, mach, alpha);
+        let friction = friction::analyze_coupled(&wing, alpha, reynolds, None);
+        let mut solution = panel::solve(&wing, mach, alpha);
+        if let Ok(solution) = &mut solution {
+            // The slowed air costs some lift. Air compressing raises it as in `solve`.
+            solution.cl = friction.cl / (1.0 - mach * mach).sqrt();
+        }
         let note = match &solution {
             Err(e) => Some(e.to_string()),
             Ok(_) if friction.cd.is_none() => Some(lift_off_note(&friction)),
@@ -197,6 +201,24 @@ pub fn improved(query: &str, file: &str) -> Result<String, String> {
         .iter()
         .map(|p| format!("\\n{:.6} {:.6}", p.x, p.y))
         .collect();
+    // For morphing: each point's position, original height and new height, and the
+    // ratings along the way.
+    let original = improve::cst::outline(&result.original, PANELS_PER_SIDE);
+    let skin = list(
+        original
+            .iter()
+            .rev()
+            .zip(&coordinates)
+            .map(|(a, b)| format!("[{:.6},{:.6},{:.6}]", a.x, a.y, b.y)),
+    );
+    let path = list(
+        improve::morph(&result.original, &result.weights)
+            .iter()
+            .map(|r| match r {
+                Some(r) => format!("[{:.2},{:.2},{:.4}]", r.smooth, r.disturbed, r.moment),
+                None => "null".to_string(),
+            }),
+    );
     let rating = |r: &improve::rating::Rating, expected: f64| {
         format!(
             r#"{{"smooth":{:.2},"disturbed":{:.2},"score":{:.2},"moment":{:.4},"expected":{expected:.2}}}"#,
@@ -207,7 +229,7 @@ pub fn improved(query: &str, file: &str) -> Result<String, String> {
         )
     };
     Ok(format!(
-        r#"{{"name":"{name}","from":"{}","before":{},"after":{},"nearest":"{}","distance":{:.2},"limit":{:.2},"doubtful":{},"file":"{name}{lines}\n"}}"#,
+        r#"{{"name":"{name}","from":"{}","before":{},"after":{},"nearest":"{}","distance":{:.2},"limit":{:.2},"doubtful":{},"skin":{skin},"path":{path},"file":"{name}{lines}\n"}}"#,
         shape.name(),
         rating(&result.before, result.expected_before),
         rating(&result.after, result.expected_after),
@@ -222,7 +244,10 @@ fn lift_off_note(friction: &Friction) -> String {
     let (side, x) = match (friction.upper.separation, friction.lower.separation) {
         (Some(upper), Some(lower)) if lower < upper => ("lower", lower),
         (Some(upper), _) => ("upper", upper),
-        (None, lower) => ("lower", lower.unwrap_or(1.0)),
+        (None, Some(lower)) => ("lower", lower),
+        (None, None) => {
+            return "The slowed air costs this wing so much lift here that it is close to stalling. There is no reliable drag, and the real lift may be lower than shown.".to_string();
+        }
     };
     format!(
         "The air lifts off the {side} surface {:.0}% of the way back, so the wing is close to stalling. There is no reliable drag here, and the real lift is lower than shown.",

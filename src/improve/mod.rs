@@ -35,6 +35,8 @@ const DIFFERENCE: f64 = 0.01;
 const USUAL_GAP: f64 = 0.15;
 
 pub struct Improvement {
+    /// The original, as the search describes it.
+    pub original: Weights,
     pub weights: Weights,
     pub before: Rating,
     pub after: Rating,
@@ -110,10 +112,13 @@ pub fn improve(outline: &[crate::geometry::Point]) -> Result<Improvement, String
         .filter_map(|((expected, shape), rating)| Some((*expected, *shape, rating?)))
         .filter(|(_, _, rating)| rating.moment.abs() <= task.moment.limit)
         .filter(|(_, _, rating)| rating.score() > 1.01 * before.score())
+        // The network only knows the average, which can hide a loss in disturbed air.
+        .filter(|(_, _, rating)| rating.disturbed >= before.disturbed)
         // The network and the calculation have different blind spots, so both count.
         .max_by(|a, b| both(a.0, &a.2).total_cmp(&both(b.0, &b.2)))
-        .ok_or("The search found no shape that AeroMorph's own calculation also rates as better. That does not prove there is none.")?;
+        .ok_or("The search found no shape that AeroMorph's own calculation rates as better on average without losing out in disturbed air. That does not prove there is none.")?;
     Ok(Improvement {
+        original,
         weights,
         before,
         after,
@@ -122,6 +127,24 @@ pub fn improve(outline: &[crate::geometry::Point]) -> Result<Improvement, String
         nearest,
         distance,
         doubtful: (expected_after / after.score() - 1.0).abs() > USUAL_GAP,
+    })
+}
+
+/// The shape `part` of the way from one to another. The 14 numbers scale the surface
+/// heights directly, so this moves every point of the skin along a straight line.
+pub fn blend(from: &Weights, to: &Weights, part: f64) -> Weights {
+    std::array::from_fn(|i| from[i] + part * (to[i] - from[i]))
+}
+
+/// Steps from one shape to the other when morphing, not counting the start.
+pub const MORPH_STEPS: usize = 20;
+
+/// The ratings of shapes evenly spaced along the way from one to another, both included.
+/// `None` where a shape could not be worked out.
+pub fn morph(from: &Weights, to: &Weights) -> Vec<Option<Rating>> {
+    let steps: Vec<usize> = (0..=MORPH_STEPS).collect();
+    in_parallel(&steps, |&i| {
+        rating::rate(&blend(from, to, i as f64 / MORPH_STEPS as f64))
     })
 }
 
@@ -326,5 +349,50 @@ mod tests {
     fn unfamiliar_shapes_are_refused() {
         let error = improve(&outline("0030")).err().expect("should be refused");
         assert!(error.contains("too different from the 24"), "{error}");
+    }
+
+    /// An earlier version offered this shape. XFOIL has it falling from 65 to 49 in
+    /// disturbed air, because the slowed air at the back costs it a lot of lift.
+    #[test]
+    fn a_loss_in_disturbed_air_is_noticed() {
+        let known = network::known();
+        let original = known
+            .iter()
+            .find(|k| k.name.contains("398"))
+            .expect("known");
+        let offered = [
+            0.21937, 0.19898, 0.32617, 0.23543, 0.54038, 0.25063, 0.36941, -0.06572, -0.02968,
+            -0.06120, -0.12464, -0.00801, 0.00561, 0.00862,
+        ];
+        let before = rating::rate(&original.shape).expect("original");
+        let after = rating::rate(&offered).expect("offered");
+        assert!(after.smooth > before.smooth);
+        assert!(after.disturbed < before.disturbed);
+        match improve(&cst::outline(&original.shape, 100)) {
+            Ok(result) => assert!(result.after.disturbed >= result.before.disturbed),
+            Err(message) => assert!(message.contains("disturbed air"), "{message}"),
+        }
+    }
+
+    #[test]
+    fn morphing_starts_and_ends_at_the_two_shapes() {
+        let (from, _) = cst::fit(&outline("2412")).expect("fit");
+        let (to, _) = cst::fit(&outline("4412")).expect("fit");
+        let path = morph(&from, &to);
+        assert_eq!(path.len(), MORPH_STEPS + 1);
+        for (step, shape) in [(0, &from), (MORPH_STEPS, &to)] {
+            let expected = rating::rate(shape).expect("rating");
+            let got = path[step].expect("rating");
+            assert!((got.smooth - expected.smooth).abs() < 1e-6);
+            assert!((got.disturbed - expected.disturbed).abs() < 1e-6);
+        }
+        // Halfway, every point of the skin is halfway too.
+        let halfway = cst::outline(&blend(&from, &to, 0.5), 20);
+        let ends = cst::outline(&from, 20)
+            .into_iter()
+            .zip(cst::outline(&to, 20));
+        for (p, (a, b)) in halfway.iter().zip(ends) {
+            assert!((p.y - 0.5 * (a.y + b.y)).abs() < 1e-12);
+        }
     }
 }

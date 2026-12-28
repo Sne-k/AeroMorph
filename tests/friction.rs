@@ -1,7 +1,7 @@
 //! Checks the friction estimate against exact and measured values.
 
 use aeromorph::geometry::Naca4;
-use aeromorph::solver::friction::{Friction, Station, analyze, analyze_tripped, follow};
+use aeromorph::solver::friction::{Friction, Station, analyze, analyze_coupled, follow};
 use aeromorph::solver::panel::prepare;
 
 fn run(code: &str, degrees: f64, reynolds: f64) -> Friction {
@@ -86,10 +86,55 @@ fn whole_input_range_is_safe() {
 fn a_tripped_layer_turns_turbulent_early_and_drags_more() {
     let shape = Naca4::from_code("2412").expect("code");
     let wing = prepare(&shape).expect("wing");
-    let clean = analyze(&wing, 0.05, 1e6);
-    let tripped = analyze_tripped(&wing, 0.05, 1e6, Some(0.05));
+    let clean = analyze_coupled(&wing, 0.05, 1e6, None);
+    let tripped = analyze_coupled(&wing, 0.05, 1e6, Some(0.05));
     for side in [tripped.upper, tripped.lower] {
         assert!((side.transition - 0.05).abs() < 1e-3, "{side:?}");
     }
     assert!(tripped.cd.expect("drag") > 1.3 * clean.cd.expect("drag"));
+}
+
+/// XFOIL's lift for these cases at a Reynolds number of a million, tripped at 5%.
+/// Frictionless lift is much too high for the thick curved ones.
+#[test]
+fn slowed_air_costs_lift() {
+    for (code, degrees, xfoil) in [
+        ("0012", 4.0, 0.425),
+        ("2412", 4.0, 0.623),
+        ("4415", 4.0, 0.724),
+        ("4418", 6.0, 0.769),
+    ] {
+        let wing = prepare(&Naca4::from_code(code).expect("code")).expect("wing");
+        let alpha = f64::to_radians(degrees);
+        let without = wing.solve_incompressible(alpha).cl;
+        let with = analyze_coupled(&wing, alpha, 1e6, Some(0.05)).cl;
+        assert!(with < without, "{code}: {with} against {without}");
+        assert!(
+            (with - xfoil).abs() < 0.65 * (without - xfoil).abs(),
+            "{code}: {with}, {without} without friction, XFOIL {xfoil}"
+        );
+    }
+}
+
+/// Extreme cases must neither run away nor give broken numbers.
+#[test]
+fn coupled_lift_stays_sensible() {
+    for code in ["0005", "0030", "4415", "9130", "9930"] {
+        let wing = prepare(&Naca4::from_code(code).expect("code")).expect("wing");
+        for reynolds in [1e5, 1e6, 3e7] {
+            for degrees in (-20..=20).step_by(2) {
+                let alpha = f64::from(degrees).to_radians();
+                for trip in [None, Some(0.05)] {
+                    let result = analyze_coupled(&wing, alpha, reynolds, trip);
+                    let without = wing.solve_incompressible(alpha).cl;
+                    let case = format!("{code} {degrees} {reynolds} {trip:?}: {result:?}");
+                    assert!(result.cl.abs() < without.abs() + 0.6, "{case}");
+                    if let Some(cd) = result.cd {
+                        assert!((0.001..0.2).contains(&cd), "{case}");
+                        assert!((result.cl - without).abs() <= 0.4, "{case}");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -14,6 +14,11 @@ use crate::geometry::{Naca4, Point};
 /// Panels on each of the upper and lower surfaces.
 pub const PANELS_PER_SIDE: usize = 100;
 
+/// Places along the chord where the wing's centre line can be bent. See [`bend_places`].
+pub(super) const BENDS: usize = 16;
+/// Level air, air from below, and one for each place the centre line can be bent.
+const FLOWS: usize = 2 + BENDS;
+
 /// Prepares a NACA shape. This is the slow part, and it is the same at any speed or angle.
 pub fn prepare(shape: &Naca4) -> Result<Wing, SolveError> {
     Wing::new(&shape.outline(PANELS_PER_SIDE))
@@ -50,6 +55,28 @@ fn critical_cp(mach: f64) -> f64 {
     2.0 / (GAMMA * m2) * (ratio.powf(GAMMA / (GAMMA - 1.0)) - 1.0)
 }
 
+/// Closer together at both ends. The front itself is never bent.
+pub(super) fn bend_places() -> [f64; BENDS] {
+    std::array::from_fn(|i| bend_place(i + 1))
+}
+
+fn bend_place(i: usize) -> f64 {
+    0.5 * (1.0 - (PI * i as f64 / BENDS as f64).cos())
+}
+
+/// How much of the bend at place `i` is felt at `x`: all of it there, and none from
+/// the neighbouring places on.
+fn share_of_bend(i: usize, x: f64) -> f64 {
+    let (before, here) = (bend_place(i), bend_place(i + 1));
+    if x <= here {
+        ((x - before) / (here - before)).max(0.0)
+    } else if i + 1 < BENDS {
+        ((bend_place(i + 2) - x) / (bend_place(i + 2) - here)).max(0.0)
+    } else {
+        1.0
+    }
+}
+
 /// The airflow around one shape, ready to be evaluated at any angle.
 ///
 /// Air arriving at an angle is a mix of air arriving level and air arriving straight
@@ -61,6 +88,8 @@ pub struct Wing {
     panels: Vec<PanelFlow>,
     /// Total circulation in level air, and in air from below.
     circulation: [f64; 2],
+    /// Change in circulation for each unit of slope added at the bend places.
+    bend_circulation: [f64; BENDS],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +97,8 @@ struct PanelFlow {
     x: f64,
     /// Air speed along the panel in level air, and in air from below.
     speed: [f64; 2],
+    /// Change in speed for each unit of slope added at the bend places.
+    bend_speed: [f64; BENDS],
 }
 
 impl Wing {
@@ -84,7 +115,7 @@ impl Wing {
         // vortex strengths at the n + 1 outline points.
         let mut matrix = vec![vec![0.0; n + 1]; n + 1];
         let mut along = vec![vec![0.0; n + 1]; n];
-        let mut rhs = vec![[0.0; 2]; n + 1];
+        let mut rhs = vec![[0.0; FLOWS]; n + 1];
         for (i, target) in panels.iter().enumerate() {
             for (j, source) in panels.iter().enumerate() {
                 let influence = if i == j {
@@ -97,7 +128,12 @@ impl Wing {
                 along[i][j] += influence.tangent[0];
                 along[i][j + 1] += influence.tangent[1];
             }
-            rhs[i] = [target.angle.sin(), -target.angle.cos()];
+            rhs[i][0] = target.angle.sin();
+            rhs[i][1] = -target.angle.cos();
+            // Bending the centre line turns both surfaces by the same small angle.
+            for bend in 0..BENDS {
+                rhs[i][2 + bend] = target.angle.cos() * share_of_bend(bend, target.middle.x);
+            }
         }
         // Kutta condition: the flow leaves the trailing edge smoothly.
         matrix[n][0] = 1.0;
@@ -109,18 +145,22 @@ impl Wing {
             .iter()
             .zip(&along)
             .map(|(panel, row)| {
-                let mut speed = [panel.angle.cos(), panel.angle.sin()];
+                let mut speed = [0.0; FLOWS];
+                speed[0] = panel.angle.cos();
+                speed[1] = panel.angle.sin();
                 for (influence, strength) in row.iter().zip(&strengths) {
-                    speed[0] += influence * strength[0];
-                    speed[1] += influence * strength[1];
+                    for (sum, strength) in speed.iter_mut().zip(strength) {
+                        *sum += influence * strength;
+                    }
                 }
                 PanelFlow {
                     x: panel.middle.x,
-                    speed,
+                    speed: [speed[0], speed[1]],
+                    bend_speed: std::array::from_fn(|i| speed[2 + i]),
                 }
             })
             .collect();
-        let circulation = [0, 1].map(|flow| {
+        let circulation: [f64; FLOWS] = std::array::from_fn(|flow| {
             panels
                 .iter()
                 .zip(strengths.windows(2))
@@ -130,7 +170,8 @@ impl Wing {
         Ok(Self {
             outline: outline.to_vec(),
             panels: flows,
-            circulation,
+            circulation: [circulation[0], circulation[1]],
+            bend_circulation: std::array::from_fn(|i| circulation[2 + i]),
         })
     }
 
@@ -143,6 +184,20 @@ impl Wing {
         let (sin, cos) = alpha.sin_cos();
         let mix = |panel: &PanelFlow| panel.speed[0] * cos + panel.speed[1] * sin;
         self.panels.iter().map(mix).collect()
+    }
+
+    /// Like [`Self::surface_speeds`], and the lift, with slope added to the centre line
+    /// at the bend places.
+    pub(super) fn bent(&self, alpha: f64, slopes: &[f64; BENDS]) -> (Vec<f64>, f64) {
+        let sum = |flow: &[f64; BENDS]| flow.iter().zip(slopes).map(|(f, s)| f * s).sum::<f64>();
+        let mut speeds = self.surface_speeds(alpha);
+        for (speed, panel) in speeds.iter_mut().zip(&self.panels) {
+            *speed += sum(&panel.bend_speed);
+        }
+        let (sin, cos) = alpha.sin_cos();
+        let [level, below] = self.circulation;
+        let circulation = level * cos + below * sin + sum(&self.bend_circulation);
+        (speeds, 4.0 * PI * circulation)
     }
 
     /// The nose-up moment coefficient about the quarter chord, if air could not be
@@ -251,9 +306,12 @@ impl Panel {
     }
 }
 
-/// Gaussian elimination with partial pivoting, for two right-hand sides at once.
+/// Gaussian elimination with partial pivoting, for several right-hand sides at once.
 /// `None` if there is no unique solution.
-pub(crate) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option<Vec<[f64; 2]>> {
+pub(crate) fn solve_linear<const M: usize>(
+    mut a: Vec<Vec<f64>>,
+    mut b: Vec<[f64; M]>,
+) -> Option<Vec<[f64; M]>> {
     let n = b.len();
     for col in 0..n {
         let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
@@ -271,12 +329,13 @@ pub(crate) fn solve_linear(mut a: Vec<Vec<f64>>, mut b: Vec<[f64; 2]>) -> Option
             for (value, above) in row[col..].iter_mut().zip(&pivot_row[col..]) {
                 *value -= factor * above;
             }
-            rhs[0] -= factor * pivot_rhs[0];
-            rhs[1] -= factor * pivot_rhs[1];
+            for (value, above) in rhs.iter_mut().zip(&pivot_rhs) {
+                *value -= factor * above;
+            }
         }
     }
     for row in (0..n).rev() {
-        for side in 0..2 {
+        for side in 0..M {
             let known: f64 = (row + 1..n).map(|k| a[row][k] * b[k][side]).sum();
             b[row][side] = (b[row][side] - known) / a[row][row];
         }
