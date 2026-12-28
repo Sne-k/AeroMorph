@@ -1,9 +1,12 @@
-//! Whole wings, by the vortex lattice method.
+//! Whole wings, with or without a tail, by the vortex lattice method.
 //!
 //! The wing is treated as a thin curved sheet, split into a grid. Each cell carries a
 //! horseshoe-shaped vortex: one part along the wing, and two legs trailing far behind.
 //! Their strengths are chosen so that no air passes through the sheet. The trailing
 //! legs are the swirling wake that costs a wing of limited span its induced drag.
+//!
+//! A tail is a second, smaller sheet. Both are solved together, so the tail feels the
+//! air the wing pushes down. The body and propeller are left out.
 
 use std::f64::consts::PI;
 
@@ -11,6 +14,9 @@ use super::panel::solve_linear;
 
 const CHORDWISE: usize = 8;
 const SPANWISE: usize = 24;
+const TAIL_SPANWISE: usize = 12;
+/// The range searched for a balanced angle, in degrees.
+const BALANCE_ANGLES: [f64; 2] = [-10.0, 16.0];
 
 /// A left-right symmetric wing with straight edges. Lengths in metres, angles in radians.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,7 +45,7 @@ impl Planform {
         2.0 / 3.0 * self.root_chord * (1.0 + taper + taper * taper) / (1.0 + taper)
     }
 
-    fn chord(&self, y: f64) -> f64 {
+    pub fn chord(&self, y: f64) -> f64 {
         self.root_chord + (self.tip_chord - self.root_chord) * 2.0 * y / self.span
     }
 
@@ -50,10 +56,24 @@ impl Planform {
     }
 }
 
+/// A horizontal tail. Lengths in metres, angles in radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tail {
+    pub planform: Planform,
+    /// From the front of the wing to the front of the tail, both in the middle.
+    pub back: f64,
+    /// How far above the wing it sits.
+    pub height: f64,
+    /// How much further nose-up it points than the wing.
+    pub incidence: f64,
+}
+
 /// A wing whose slow part is done, ready to be evaluated at any angle.
 #[derive(Debug, Clone)]
 pub struct PreparedWing {
     pub planform: Planform,
+    pub tail: Option<Tail>,
+    /// The wing's cells, then the tail's.
     cells: Vec<Cell>,
     /// Vortex strengths in level air, and in air from straight below.
     strengths: Vec<[f64; 2]>,
@@ -67,6 +87,8 @@ pub struct WingSolution {
     pub induced_cd: f64,
     /// From the middle of the right half-wing outwards.
     pub strips: Vec<Strip>,
+    /// The same for the tail, if there is one.
+    pub tail_strips: Vec<Strip>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,6 +102,7 @@ pub struct Strip {
 
 #[derive(Debug, Clone)]
 struct Cell {
+    is_tail: bool,
     inner: [f64; 3],
     outer: [f64; 3],
     control: [f64; 3],
@@ -90,13 +113,31 @@ impl PreparedWing {
     /// `camber_slope` says how steeply the airfoil's centre line rises at each fraction
     /// of the chord. `None` if the equations have no usable solution.
     pub fn new(planform: Planform, camber_slope: impl Fn(f64) -> f64) -> Option<Self> {
-        let cells = cells(&planform, camber_slope);
+        let cells = cells(&planform, camber_slope, SPANWISE);
+        Self::from_cells(planform, None, cells)
+    }
+
+    /// The same for a wing with a tail, each with its own airfoil.
+    pub fn with_tail(
+        planform: Planform,
+        camber_slope: impl Fn(f64) -> f64,
+        tail: Tail,
+        tail_camber_slope: impl Fn(f64) -> f64,
+    ) -> Option<Self> {
+        let mut cells = cells(&planform, camber_slope, SPANWISE);
+        let tail_cells = self::cells(&tail.planform, tail_camber_slope, TAIL_SPANWISE);
+        cells.extend(tail_cells.into_iter().map(|c| c.moved_to(&tail)));
+        Self::from_cells(planform, Some(tail), cells)
+    }
+
+    fn from_cells(planform: Planform, tail: Option<Tail>, cells: Vec<Cell>) -> Option<Self> {
+        let core = core(&cells);
         let matrix = cells
             .iter()
             .map(|to| {
                 cells
                     .iter()
-                    .map(|from| dot(from.push_at(to.control), to.normal))
+                    .map(|from| dot(from.push_at(to, core), to.normal))
                     .collect()
             })
             .collect();
@@ -104,57 +145,111 @@ impl PreparedWing {
         let strengths = solve_linear(matrix, rhs)?;
         Some(Self {
             planform,
+            tail,
             cells,
             strengths,
         })
     }
 
     pub fn solve(&self, alpha: f64) -> WingSolution {
-        let (sin, cos) = alpha.sin_cos();
-        let wing = &self.planform;
-        let mut circulation = [0.0; SPANWISE];
-        for (i, [level, below]) in self.strengths.iter().enumerate() {
-            circulation[i % SPANWISE] += level * cos + below * sin;
-        }
+        // One entry per strip: the cell at its front, and the strength of its whole row.
+        let strengths = self.strengths_at(alpha);
+        let wing_cells = CHORDWISE * SPANWISE;
+        let row = |start: usize, count: usize, j: usize| {
+            let strength = (0..CHORDWISE)
+                .map(|i| strengths[start + i * count + j])
+                .sum();
+            (&self.cells[start + j], strength)
+        };
+        let tail_strips = if self.tail.is_some() {
+            TAIL_SPANWISE
+        } else {
+            0
+        };
+        let rows: Vec<(&Cell, f64)> = (0..SPANWISE)
+            .map(|j| row(0, SPANWISE, j))
+            .chain((0..tail_strips).map(|j| row(wing_cells, TAIL_SPANWISE, j)))
+            .collect();
 
-        let front_row = &self.cells[..SPANWISE];
+        let core = core(&self.cells);
         let mut lift = 0.0;
         let mut drag = 0.0;
-        for (cell, strength) in front_row.iter().zip(circulation) {
+        for (cell, strength) in &rows {
             let (dy, dz) = (cell.outer[1] - cell.inner[1], cell.outer[2] - cell.inner[2]);
             lift += strength * dy;
             // Far behind the wing only the trailing legs matter. The air they
             // push down across each strip is what costs drag.
-            let checked = [0.0, cell.control[1], cell.control[2]];
-            let push: f64 = front_row
+            let push: f64 = rows
                 .iter()
-                .zip(circulation)
                 .map(|(from, other)| {
-                    let v = from.wake_at(checked);
+                    let v = from.wake_at(cell, core);
                     other * (v[2] * dy - v[1] * dz)
                 })
                 .sum();
             drag -= strength * push;
         }
-        let strips = front_row
-            .iter()
-            .zip(circulation)
-            .map(|(cell, strength)| {
-                let edges = [cell.inner[1], cell.outer[1]];
-                let chord = wing.chord(0.5 * (edges[0] + edges[1]));
-                Strip {
-                    edges,
-                    chord,
-                    cl: 2.0 * strength / chord,
-                }
-            })
-            .collect();
+        let strip = |planform: &Planform, (cell, strength): &(&Cell, f64)| {
+            let edges = [cell.inner[1], cell.outer[1]];
+            let chord = planform.chord(0.5 * (edges[0] + edges[1]));
+            Strip {
+                edges,
+                chord,
+                cl: 2.0 * strength / chord,
+            }
+        };
+        let (wing, tail) = rows.split_at(SPANWISE);
         // Both halves carry the same, hence twice the usual factors.
+        let area = self.planform.area();
         WingSolution {
-            cl: 4.0 * lift / wing.area(),
-            induced_cd: 2.0 * drag / wing.area(),
-            strips,
+            cl: 4.0 * lift / area,
+            induced_cd: 2.0 * drag / area,
+            strips: wing.iter().map(|r| strip(&self.planform, r)).collect(),
+            tail_strips: self.tail.map_or(Vec::new(), |t| {
+                tail.iter().map(|r| strip(&t.planform, r)).collect()
+            }),
         }
+    }
+
+    fn strengths_at(&self, alpha: f64) -> Vec<f64> {
+        let (sin, cos) = alpha.sin_cos();
+        let mix = |[level, below]: &[f64; 2]| level * cos + below * sin;
+        self.strengths.iter().map(mix).collect()
+    }
+
+    /// The nose-up moment coefficient about a balance point `back` metres behind the
+    /// front of the middle of the wing, based on the wing's area and mean chord.
+    pub fn moment(&self, alpha: f64, back: f64) -> f64 {
+        let (sin, cos) = alpha.sin_cos();
+        let total: f64 = self
+            .cells
+            .iter()
+            .zip(self.strengths_at(alpha))
+            .map(|(cell, strength)| {
+                let x = 0.5 * (cell.inner[0] + cell.outer[0]) - back;
+                let z = 0.5 * (cell.inner[2] + cell.outer[2]);
+                // Lift is square to the oncoming air, not to the wing.
+                -strength * (cell.outer[1] - cell.inner[1]) * (x * cos + z * sin)
+            })
+            .sum();
+        4.0 * total / (self.planform.area() * self.planform.mean_chord())
+    }
+
+    /// The angle at which nothing tips the nose up or down, if there is one in reach.
+    pub fn balanced_angle(&self, back: f64) -> Option<f64> {
+        let [mut low, mut high] = BALANCE_ANGLES.map(f64::to_radians);
+        let at_low = self.moment(low, back);
+        if at_low * self.moment(high, back) > 0.0 {
+            return None;
+        }
+        for _ in 0..50 {
+            let middle = 0.5 * (low + high);
+            if self.moment(middle, back) * at_low > 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Some(0.5 * (low + high))
     }
 
     /// Where extra lift acts when the angle grows, in metres behind the front of the
@@ -170,22 +265,30 @@ impl PreparedWing {
     }
 }
 
+/// Where the wing's wake passes close to the tail, its separate vortices are blurred over
+/// this distance: the width of a strip in the middle of the wing. The real wake is a
+/// continuous sheet, and a tail edge that happened to touch one vortex would be thrown off.
+fn core(cells: &[Cell]) -> f64 {
+    cells[0].outer[1] - cells[0].inner[1]
+}
+
 /// The right half of the wing, front row first, each row from the middle outwards.
-fn cells(wing: &Planform, camber_slope: impl Fn(f64) -> f64) -> Vec<Cell> {
+fn cells(wing: &Planform, camber_slope: impl Fn(f64) -> f64, spanwise: usize) -> Vec<Cell> {
     // Strips get narrower towards the tip, where the lift changes fastest.
     // Each is checked halfway in the same uneven spacing, not at its middle. Without
     // that, the wake drag comes out too low.
-    let place = |j: f64| 0.5 * wing.span * (0.5 * PI * j / SPANWISE as f64).sin();
-    let mut cells = Vec::with_capacity(CHORDWISE * SPANWISE);
+    let place = |j: f64| 0.5 * wing.span * (0.5 * PI * j / spanwise as f64).sin();
+    let mut cells = Vec::with_capacity(CHORDWISE * spanwise);
     for i in 0..CHORDWISE {
         // The vortex sits a quarter of the way into the cell, the checkpoint three quarters.
         let along = |part: f64| (i as f64 + part) / CHORDWISE as f64;
-        for j in 0..SPANWISE {
+        for j in 0..spanwise {
             let (inner, outer) = (place(j as f64), place(j as f64 + 1.0));
             let y = place(j as f64 + 0.5);
             let tilt = wing.twist * 2.0 * y / wing.span - camber_slope(along(0.75)).atan();
             let (sin, cos) = tilt.sin_cos();
             cells.push(Cell {
+                is_tail: false,
                 inner: wing.point(along(0.25), inner),
                 outer: wing.point(along(0.25), outer),
                 control: wing.point(along(0.75), y),
@@ -197,11 +300,31 @@ fn cells(wing: &Planform, camber_slope: impl Fn(f64) -> f64) -> Vec<Cell> {
 }
 
 impl Cell {
-    /// The air speed this cell and its mirror image cause at `p`, per unit of strength.
-    fn push_at(&self, p: [f64; 3]) -> [f64; 3] {
-        let one_side = |p: [f64; 3]| {
+    /// Turns a cell of a wing at the origin into one of a tail.
+    fn moved_to(self, tail: &Tail) -> Self {
+        let shift = [tail.back, 0.0, tail.height];
+        let (sin, cos) = tail.incidence.sin_cos();
+        let [x, y, z] = self.normal;
+        Self {
+            is_tail: true,
+            inner: add(self.inner, shift),
+            outer: add(self.outer, shift),
+            control: add(self.control, shift),
+            normal: [x * cos + z * sin, y, z * cos - x * sin],
+        }
+    }
+
+    /// The air speed this cell and its mirror image cause at the checkpoint of `to`,
+    /// per unit of strength.
+    fn push_at(&self, to: &Cell, core: f64) -> [f64; 3] {
+        let blur = if self.is_tail == to.is_tail {
+            0.0
+        } else {
+            core
+        };
+        mirrored(to.control, |p| {
             let (a, b) = (sub(p, self.inner), sub(p, self.outer));
-            let mut total = add(leg(b), scale(leg(a), -1.0));
+            let mut total = sub(leg(b, blur), leg(a, blur));
             let cross = cross(a, b);
             let size2 = dot(cross, cross);
             if size2 > 1e-18 {
@@ -210,17 +333,18 @@ impl Cell {
                 total = add(total, scale(cross, k / size2));
             }
             scale(total, 0.25 / PI)
-        };
-        mirrored(p, one_side)
+        })
     }
 
     /// The same for the trailing legs alone, far behind the wing.
-    fn wake_at(&self, p: [f64; 3]) -> [f64; 3] {
-        let swirl = |r: [f64; 3]| {
-            let size2 = r[1] * r[1] + r[2] * r[2];
-            scale([0.0, -r[2], r[1]], 0.5 / (PI * size2))
+    fn wake_at(&self, to: &Cell, core: f64) -> [f64; 3] {
+        let blur = if self.is_tail == to.is_tail {
+            0.0
+        } else {
+            core
         };
-        mirrored(p, |p| {
+        let swirl = |r: [f64; 3]| scale([0.0, -r[2], r[1]], 0.5 / PI * closeness(r, blur));
+        mirrored(to.control, |p| {
             sub(swirl(sub(p, self.outer)), swirl(sub(p, self.inner)))
         })
     }
@@ -233,12 +357,22 @@ fn mirrored(p: [f64; 3], effect: impl Fn([f64; 3]) -> [f64; 3]) -> [f64; 3] {
 }
 
 /// A straight vortex running from the wing to far behind it; `r` is measured from its start.
-fn leg(r: [f64; 3]) -> [f64; 3] {
-    let size2 = r[1] * r[1] + r[2] * r[2];
-    if size2 < 1e-18 {
+/// `blur` spreads it out, so that it stays gentle close by.
+fn leg(r: [f64; 3], blur: f64) -> [f64; 3] {
+    if r[1].hypot(r[2]) < 1e-9 {
         return [0.0; 3];
     }
-    scale([0.0, -r[2], r[1]], (1.0 + r[0] / length(r)) / size2)
+    let strength = (1.0 + r[0] / length(r)) * closeness(r, blur);
+    scale([0.0, -r[2], r[1]], strength)
+}
+
+/// One over the squared distance from a trailing vortex, levelled off within `blur`.
+///
+/// Simply adding `blur` to the distance would weaken the whole wake noticeably. Combining
+/// two amounts of blur cancels most of that.
+fn closeness(r: [f64; 3], blur: f64) -> f64 {
+    let (size2, blur2) = (r[1] * r[1] + r[2] * r[2], blur * blur);
+    2.0 / (size2 + blur2) - 1.0 / (size2 + 4.0 * blur2)
 }
 
 fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

@@ -37,6 +37,10 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
 [hidden] { display: none !important; }
 label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
 input { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--line); border-radius: 4px; padding: 4px 7px; }
+label.check { display: flex; align-items: center; gap: 7px; margin: 6px 0; }
+.verdict { margin: 0 0 12px; max-width: 75ch; }
+.verdict strong { display: block; font-size: 16px; }
+.card h3 { font-size: 12.5px; font-weight: 500; color: var(--muted); margin: 14px 0 8px; }
 label.row input { width: 92px; text-align: right; }
 input[type=range] { width: 100%; padding: 0; accent-color: var(--accent); }
 .foil { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
@@ -78,7 +82,7 @@ details p { margin: 6px 0; max-width: 75ch; }
   <h1>AeroMorph</h1>
   <div role="tablist" aria-label="Analysis">
     <button role="tab" id="tab-foil" aria-controls="foil" aria-selected="true">Airfoil</button>
-    <button role="tab" id="tab-wing" aria-controls="wing" aria-selected="false" tabindex="-1">3D wing</button>
+    <button role="tab" id="tab-wing" aria-controls="wing" aria-selected="false" tabindex="-1">3D plane</button>
   </div>
 </header>
 
@@ -134,6 +138,27 @@ details p { margin: 6px 0; max-width: 75ch; }
       <p class="hint">Chord is front to back. Sweep is of the front edge. Dihedral tilts the tips up. Negative twist points the tips down.</p>
     </fieldset>
     <fieldset>
+      <legend>Tail</legend>
+      <label class="check"><input type="checkbox" name="tail" checked> Add a tail</label>
+      <div id="tail-fields">
+        <label class="row">Airfoil (NACA) <input name="tcode" value="0009" maxlength="4" inputmode="numeric"></label>
+        <label class="row">Span (m) <input name="tspan" type="number" min="0.05" max="50" step="0.1" value="3"></label>
+        <label class="row">Root chord (m) <input name="troot" type="number" min="0.02" max="10" step="0.05" value="0.9"></label>
+        <label class="row">Tip chord (m) <input name="ttip" type="number" min="0.02" max="10" step="0.05" value="0.6"></label>
+        <label class="row">Sweep (°) <input name="tsweep" type="number" min="-45" max="60" step="1" value="5"></label>
+        <label class="row">Distance back (m) <input name="tback" type="number" min="0.05" max="100" step="0.1" value="5"></label>
+        <label class="row">Height (m) <input name="theight" type="number" min="-10" max="10" step="0.1" value="0.3"></label>
+        <label class="row">Angle (°) <input name="tangle" type="number" min="-15" max="15" step="0.5" value="-1.5"></label>
+        <p class="hint">Distance is from the front of the wing to the front of the tail, both in the middle. A more negative angle raises the nose.</p>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Balance</legend>
+      <label class="row">Balance point (m) <input name="cg" type="number" min="-20" max="100" step="0.05" value="0.6"></label>
+      <label class="row">Weight (kg) <input name="mass" type="number" min="0.01" max="500000" step="any" value="600"></label>
+      <p class="hint">The balance point (centre of gravity) is measured back from the front of the wing in the middle.</p>
+    </fieldset>
+    <fieldset>
       <legend>Flight</legend>
       <label class="row">Speed (m/s) <input name="speed" type="number" min="1" max="100" step="1" value="50"></label>
       <label class="row">Angle (°) <input name="alpha" type="number" min="-20" max="20" step="0.5" value="4"></label>
@@ -143,17 +168,20 @@ details p { margin: 6px 0; max-width: 75ch; }
   </form>
   <div class="results">
     <p class="message" role="status"></p>
-    <section class="card wide"><h2>Results</h2><dl class="numbers"></dl></section>
-    <section class="card wide"><h2>Wing, coloured by local lift coefficient</h2>
-      <canvas aria-label="3D view of the wing. Drag to turn it."></canvas>
-      <div class="scale"><span id="low"></span><i></i><span id="high"></span><span>Drag to turn</span></div></section>
-    <section class="card"><h2>Lift along the right half of the wing</h2><div data-chart="span"></div></section>
+    <section class="card wide"><h2>Flying by itself</h2><p class="verdict"></p><dl class="numbers" id="steady"></dl>
+      <button type="button" class="small" id="use-steady" style="margin-top:12px">Show everything at this speed and angle</button></section>
+    <section class="card wide"><h2 data-title="chosen"></h2><dl class="numbers" id="chosen"></dl></section>
+    <section class="card wide"><h2>Plane, coloured by local lift coefficient</h2>
+      <canvas aria-label="3D view of the plane. Drag to turn it."></canvas>
+      <div class="scale"><span id="low"></span><i></i><span id="high"></span><span>Drag to turn. ● balance point, ○ neutral point</span></div></section>
+    <section class="card"><h2>Lift along the right half</h2><div data-chart="span"></div></section>
+    <section class="card"><h2>Tipping force against angle</h2><div data-chart="moment"></div><p class="hint">Above zero tips the nose up. A line that slopes down means the plane corrects itself. It flies steadily where the line crosses zero.</p></section>
     <section class="card"><h2>Lift against angle</h2><div data-chart="lift"></div></section>
     <section class="card"><h2>Lift against total drag</h2><div data-chart="polar"></div></section>
     <section class="card"><h2>Lift-to-drag ratio against angle</h2><div data-chart="ratio"></div></section>
     <details><summary>How far to trust this</summary>
-      <p>Lift and wake drag come from a vortex lattice method, which treats the wing as a thin sheet. Friction is estimated strip by strip from the airfoil. It is the wing alone: a fuselage, tail and gaps would add drag. Stall is not modelled, so drag lines stop where part of the wing is close to it.</p>
-      <p>The neutral point is measured back from the front of the wing at its middle. For the wing on its own to be stable, the centre of gravity must be ahead of it.</p></details>
+      <p>Lift and wake drag come from a vortex lattice method, which treats the wing and tail as thin sheets and includes the air the wing pushes down onto the tail. Friction is estimated strip by strip from the airfoils. A body, fin, gaps and propeller are left out and would add drag. Stall is not modelled, so drag lines stop where part of the plane is close to it.</p>
+      <p>The neutral point is where the balance point would make the plane neither stable nor unstable, measured back from the front of the wing in the middle. The margin is how far ahead of it the balance point is, in percent of the wing's mean chord. A real body usually moves the neutral point forward, so leave some room. Only nose-up and nose-down stability is checked, not turning or rolling.</p></details>
   </div>
 </main>
 <input type="file" id="picker" accept=".dat,.txt,.csv,.cor,text/plain" hidden>
@@ -330,7 +358,27 @@ const wings = live(wingPanel, async isLatest => {
   if (!isLatest()) return;
   const alpha = +input.alpha, cd = a.frictionCd == null ? null : a.frictionCd + a.inducedCd;
   wing = { ...a, input }; drawWing();
-  $(".numbers", wingPanel).innerHTML = [
+  const fill = (id, items) => { $(id).innerHTML = items.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join(""); };
+  const s = a.steady, margin = a.margin * 100;
+  const verdict = margin <= 0 ? "Unstable" : !s ? "Stable, but not balanced" : margin < 5 ? "Only just stable" : margin > 40 ? "Very stable, but slow to respond" : "Stable";
+  const advice = a.steadyProblem || [
+    margin < 5 ? "The margin is small, and a real body would reduce it. Move the balance point forward a little." :
+    margin > 40 ? "The balance point is far forward, so the plane will resist changing its angle." :
+    "After a bump, the plane returns to its angle by itself.", s.note].filter(Boolean).join(" ");
+  $(".verdict").innerHTML = `<strong>${verdict}</strong>${advice}`;
+  $("#use-steady").hidden = !s;
+  fill("#steady", [
+    ["Stability margin", `${fixed(margin, 0)}%`],
+    ["Neutral point", `${fixed(a.neutralPoint, 3)} <small>m back</small>`],
+    ...(s ? [
+      ["Steady speed", `${fixed(s.speed, 1)} <small>m/s</small>`],
+      ["Steady angle", `${fixed(s.alpha, 1)}°`],
+      ["Glides", s.cd == null ? "–" : `${fixed(s.cl / s.cd, 1)} <small>m per m of height</small>`],
+      ["Sinks without power", s.sink == null ? "–" : `${fixed(s.sink, 2)} <small>m/s</small>`],
+    ] : []),
+  ]);
+  $("[data-title=chosen]").textContent = `At ${tidy(+input.speed)} m/s and ${tidy(alpha)}°`;
+  fill("#chosen", [
     ["Lift", `${fixed(a.kilograms, a.kilograms < 10 ? 2 : 0)} <small>kg held up</small>`],
     ["Lift coefficient (CL)", fixed(a.cl, 3)],
     ["Total drag (CD)", fixed(cd, 4)],
@@ -339,18 +387,28 @@ const wings = live(wingPanel, async isLatest => {
     ["Wake part", fixed(a.inducedCd, 4)],
     ["Wing area", `${fixed(a.area, 2)} <small>m²</small>`],
     ["Aspect ratio", fixed(a.aspectRatio, 2)],
-    ["Neutral point", `${fixed(a.neutralPoint, 3)} <small>m back</small>`],
     ["Reynolds number", Math.round(a.reynolds / 1000).toLocaleString("en") + ",000"],
-  ].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
-  const one = (points, extra) => ({ series: [{ name: `${a.name} wing`, color: COLORS[0], points }], ...extra });
+  ]);
+  const label = a.tailStrips.length ? "Whole plane" : `${a.name} wing`;
+  const one = (points, extra) => ({ series: [{ name: label, color: COLORS[0], points }], ...extra });
+  const along = strips => strips.map(s => [(s[0] + s[1]) / 2, s[3]]);
   const put = (name, options) => chart($(`[data-chart=${name}]`, wingPanel), options);
-  put("span", one(a.strips.map(s => [(s[0] + s[1]) / 2, s[3]]), { x: "Distance from the middle (m)", y: "Local lift (CL)", digits: [2, 3], zero: [true, true] }));
+  put("span", { series: [{ name: "Wing", color: COLORS[0], points: along(a.strips) }, { name: "Tail", color: COLORS[1], points: along(a.tailStrips) }].filter(s => s.points.length), x: "Distance from the middle (m)", y: "Local lift (CL)", digits: [2, 3], zero: [true, true] });
+  $("[data-chart=span]", wingPanel).insertAdjacentHTML("beforeend", a.tailStrips.length ? `<div class="scale"><span class="dot" style="background:${COLORS[0]}"></span>Wing <span class="dot" style="background:${COLORS[1]}"></span>Tail</div>` : "");
+  put("moment", one(a.polar.map(p => [p[0], p[4]]), { x: "Angle (°)", y: "Nose-up moment (Cm)", zero: [false, true], mark: () => s && [s.alpha, 0] }));
   put("lift", one(a.polar.map(p => [p[0], p[1]]), { x: "Angle (°)", y: "Lift (CL)", mark: () => [alpha, a.cl] }));
   put("polar", one(a.polar.map(p => [p[2], p[1], p[0]]), { x: "Drag (CD)", y: "Lift (CL)", digits: [4, 3], zero: [true, false], mark: () => [cd, a.cl] }));
   put("ratio", one(a.polar.map(p => [p[0], p[2] && p[1] / p[2]]), { x: "Angle (°)", y: "Lift / drag", digits: [1, 1], mark: () => [alpha, cd && a.cl / cd] }));
   done(wingPanel, [a.shapeNote, a.note].filter(Boolean).join(" "));
 });
 
+$("[name=tail]").addEventListener("input", e => { $("#tail-fields").hidden = !e.target.checked; });
+$("#use-steady").onclick = () => {
+  if (!wing || !wing.steady) return;
+  const f = $("form", wingPanel).elements;
+  f.speed.value = wing.steady.speed.toFixed(1); f.alpha.value = wing.steady.alpha.toFixed(1);
+  f.alpha.dispatchEvent(new Event("input", { bubbles: true }));
+};
 function useWingFile(file) {
   wingFile = file;
   $("#wing-code").hidden = !!file; $("#wing-file").hidden = !file;
@@ -369,23 +427,31 @@ function drawWing() {
   canvas.width = W * k; canvas.height = H * k;
   const g = canvas.getContext("2d"); g.scale(k, k);
   const v = Object.fromEntries(Object.entries(wing.input).map(([n, t]) => [n, +t])), rad = Math.PI / 180;
-  const section = y => {
-    const part = 2 * y / v.span, c = v.root + (v.tip - v.root) * part, turnBy = -(v.alpha + v.twist * part) * rad;
-    const x0 = y * Math.tan(v.sweep * rad), z0 = y * Math.tan(v.dihedral * rad);
-    return wing.outline.map(([a, b]) => [x0 + c * (a * Math.cos(turnBy) - b * Math.sin(turnBy)), y, z0 + c * (a * Math.sin(turnBy) + b * Math.cos(turnBy))]);
+  // The whole plane turns about the front of the wing, so that the wind stays level.
+  const [ca, sa] = [Math.cos(v.alpha * rad), Math.sin(v.alpha * rad)];
+  const lean = ([x, y, z]) => [x * ca + z * sa, y, z * ca - x * sa];
+  const surfaces = [{ strips: wing.strips, outline: wing.outline, span: v.span, root: v.root, tip: v.tip, sweep: v.sweep, dihedral: v.dihedral, twist: v.twist, set: 0, back: 0, height: 0 }];
+  if (wing.tailStrips.length) surfaces.push({ strips: wing.tailStrips, outline: wing.tailOutline, span: v.tspan, root: v.troot, tip: v.ttip, sweep: v.tsweep, dihedral: 0, twist: 0, set: v.tangle, back: v.tback, height: v.theight });
+  const section = (s, y) => {
+    const part = 2 * y / s.span, c = s.root + (s.tip - s.root) * part, turnBy = -(s.set + s.twist * part) * rad;
+    const x0 = s.back + y * Math.tan(s.sweep * rad), z0 = s.height + y * Math.tan(s.dihedral * rad);
+    return s.outline.map(([a, b]) => lean([x0 + c * (a * Math.cos(turnBy) - b * Math.sin(turnBy)), y, z0 + c * (a * Math.sin(turnBy) + b * Math.cos(turnBy))]));
   };
-  const lifts = wing.strips.map(s => s[3]), lo = Math.min(...lifts), hi = Math.max(...lifts);
+  const lifts = surfaces.flatMap(s => s.strips.map(p => p[3])), lo = Math.min(...lifts), hi = Math.max(...lifts);
   const faces = [];
-  for (const [from, to, , cl] of wing.strips) for (const side of [1, -1]) {
-    const flip = p => [p[0], side * p[1], p[2]], a = section(from).map(flip), b = section(to).map(flip);
-    for (let i = 0; i + 1 < a.length; i++) faces.push({ at: [a[i], a[i + 1], b[i + 1], b[i]], side, t: hi - lo < 1e-6 ? 0.5 : (cl - lo) / (hi - lo) });
-    if (to > v.span / 2 - 1e-4) faces.push({ at: b, side, t: hi - lo < 1e-6 ? 0.5 : (cl - lo) / (hi - lo), cap: true });
+  for (const s of surfaces) for (const [from, to, , cl] of s.strips) for (const side of [1, -1]) {
+    const flip = p => [p[0], side * p[1], p[2]], a = section(s, from).map(flip), b = section(s, to).map(flip);
+    const t = hi - lo < 1e-6 ? 0.5 : (cl - lo) / (hi - lo);
+    for (let i = 0; i + 1 < a.length; i++) faces.push({ at: [a[i], a[i + 1], b[i + 1], b[i]], t });
+    if (to > s.span / 2 - 1e-4) faces.push({ at: b, t, cap: true });
   }
-  const tan = Math.tan(v.sweep * rad) * v.span / 2;
-  const centre = [(Math.min(0, tan) + Math.max(v.root, tan + v.tip)) / 2, 0, v.span / 4 * Math.tan(v.dihedral * rad)];
+  const corners = faces.flatMap(f => f.at), middle = i => { const all = corners.map(p => p[i]); return (Math.min(...all) + Math.max(...all)) / 2; };
+  const centre = [middle(0), 0, middle(2)];
   const [ct, st, cu, su] = [Math.cos(turn), Math.sin(turn), Math.cos(tilt), Math.sin(tilt)];
   const view = p => { const x = p[0] - centre[0], y = p[1], z = p[2] - centre[2], a = x * ct + y * st, b = -x * st + y * ct; return [b, z * cu - a * su, a * cu + z * su]; };
-  const size = Math.max(v.span, 1.4 * (centre[0] * 2)), zoom = Math.min(W / size * 0.94, H / size * 2.1);
+  // Sized by the farthest corner, so the plane stays the same size while it turns.
+  const reach = Math.max(...corners.map(p => Math.hypot(p[0] - centre[0], p[1]))), rise = Math.max(...corners.map(p => Math.abs(p[2] - centre[2])));
+  const zoom = Math.min(W / (2.1 * reach), H / (2.1 * (reach * Math.max(0.5, Math.abs(su)) + rise)));
   const place = p => [W / 2 + p[0] * zoom, H / 2 - p[1] * zoom];
   for (const f of faces) {
     f.seen = f.at.map(view); f.depth = f.seen.reduce((s, p) => s + p[2], 0) / f.seen.length;
@@ -398,6 +464,12 @@ function drawWing() {
     const color = `rgb(${ramp(f.t).map(c => Math.round(c * f.light))})`;
     g.beginPath(); f.seen.forEach((p, i) => g[i ? "lineTo" : "moveTo"](...place(p))); g.closePath();
     g.fillStyle = g.strokeStyle = color; g.lineWidth = 0.8; g.fill(); g.stroke();
+  }
+  const ink = getComputedStyle(document.body).color, back = getComputedStyle($(".card")).backgroundColor;
+  for (const [x, filled] of [[wing.neutralPoint, false], [v.cg, true]]) {
+    const [px, py] = place(view(lean([x, 0, 0])));
+    g.beginPath(); g.arc(px, py, filled ? 4.5 : 6, 0, 7); g.lineWidth = 2;
+    g.fillStyle = filled ? ink : back; g.strokeStyle = filled ? back : ink; g.fill(); g.stroke();
   }
   $("#low").textContent = fixed(lo, 2); $("#high").textContent = fixed(hi, 2);
   $(".scale i").style.background = `linear-gradient(90deg, rgb(${ramp(0)}), rgb(${ramp(1)}))`;

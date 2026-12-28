@@ -5,7 +5,7 @@ flowing past it in a small language called AeroLang. AeroMorph checks that the
 request makes physical sense, then calculates the lift and plots the pressure.
 
 It also has an app, in the spirit of [XFLR5](https://www.xflr5.tech), for comparing
-airfoils and designing 3D wings without writing any code.
+airfoils and designing simple planes without writing any code.
 
 ```text
 let foil = naca("0012")
@@ -93,10 +93,11 @@ cargo run -- run compare.aero
 
 - **Airfoil:** compare up to four airfoils. Shows their shape, pressure, lift,
   friction drag and lift-to-drag ratio at a chosen Reynolds number.
-- **3D wing:** set the span, chords, sweep, dihedral, twist and speed. Shows the
-  weight the wing can hold up, its drag, its neutral point and a 3D view.
+- **3D plane:** set the size and shape of a wing and an optional tail, the balance
+  point (centre of gravity) and the weight. Shows whether the plane is stable, the
+  speed and angle at which it flies by itself, how well it glides, and a 3D view.
 
-Both tabs take a NACA code or an airfoil file: the small text files of coordinates,
+Airfoils and wings take a NACA code or an airfoil file: the small text files of coordinates,
 usually ending in `.dat`, that airfoil collections publish. The Selig and Lednicer
 layouts both work. `joukowski.dat` is a sample to try.
 
@@ -146,8 +147,9 @@ The app uses the same panel method and adds two more:
 - **Friction drag:** the thin layer of slowed air is followed along the surface with
   Thwaites' method, Michel's transition rule and Head's method, and the
   Squire-Young formula turns the result into drag.
-- **3D wings:** a vortex lattice of 8 by 24 cells on each half of the wing.
-  Friction is added strip by strip from the airfoil.
+- **3D planes:** a vortex lattice of 8 by 24 cells on each half of the wing and 8 by
+  12 on each half of the tail, solved together so that the tail feels the air the
+  wing pushes down. Friction is added strip by strip from the airfoils.
 
 Coordinates in airfoil files are rounded, which would make the pressure jagged. So
 the outline is redrawn as the smoothest curve that stays, on average, within that
@@ -169,7 +171,16 @@ The friction estimate matches the exact flat-plate solution to within 1.5%, and 
 a drag of 0.0060 for a NACA 0012 at a Reynolds number of six million, where wind
 tunnels measure about 0.0058. It is less certain at low Reynolds numbers, especially
 below 500,000. The 3D wing solver is tested against slender-wing theory, and is
-within 8% of lifting-line theory for lift and 6% for wake drag.
+within 8% of lifting-line theory for lift and 6% for wake drag. The moment of a curved
+airfoil is within 6% of thin airfoil theory, and the air pushed down onto a distant
+tail is within 4% of a separate calculation. Refining the grid moves the neutral
+point by about 0.4% of the chord.
+
+- Planes are a wing and a horizontal tail only. A body, fin or propeller is left out;
+  a body usually makes a plane less stable. Only pitching is checked, not turning or
+  rolling.
+- Drag needs a Reynolds number of at least 100,000 on every part, which rules out many
+  small model planes. Their lift, balance and stability are still shown.
 
 NACA shapes saved to files and loaded again give the same lift as their codes to
 within 0.002. Drag is usually within 2%, and 6% at worst.
@@ -179,7 +190,7 @@ within 0.002. Drag is usually within 2%, and 6% at worst.
 - Angles are measured from the horizontal of the airfoil file.
 - The app withholds drag where the air would lift off the surface, but it does not
   predict stall: real lift is lower there than shown. It also ignores the effect of
-  Mach number on friction, and of compressibility on 3D wings.
+  Mach number on friction, and of compressibility on 3D planes.
 - In AeroLang files, friction is ignored, so there is no friction drag and no stall. Below Mach 1,
   angles above 10 degrees give a warning and angles above 20 degrees are rejected.
 - Mixed flow is not supported: the air must be slower than sound everywhere on the
@@ -187,7 +198,7 @@ within 0.002. Drag is usually within 2%, and 6% at worst.
 - Subsonic shapes are NACA four-digit sections from 5% to 30% thick, or in the app,
   files with shapes from 3% to 35% thick. Supersonic
   shapes are symmetric diamonds from 1% to 30% thick, up to Mach 5.
-- AeroLang files are two-dimensional. 3D wings are only in the app.
+- AeroLang files are two-dimensional. 3D planes are only in the app.
 
 This is a hobby project. Do not use it to design anything that has to fly safely.
 

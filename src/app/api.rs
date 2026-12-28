@@ -4,7 +4,7 @@ use crate::airfoil_file::FileAirfoil;
 use crate::geometry::{Naca4, Point};
 use crate::solver::friction::{self, Friction};
 use crate::solver::panel::{self, PANELS_PER_SIDE};
-use crate::solver::wing3d::{Planform, PreparedWing, WingSolution};
+use crate::solver::wing3d::{Planform, PreparedWing, Strip, Tail, WingSolution};
 
 /// Air at sea level on a standard day.
 const DENSITY: f64 = 1.225; // kg/m3
@@ -168,6 +168,120 @@ fn lift_off_note(friction: &Friction) -> String {
     )
 }
 
+/// Above this, air compresses enough to matter, which the 3D method ignores.
+const MAX_SPEED: f64 = 100.0; // m/s
+
+/// A wing, with a tail if there is one, and everything needed to find its friction.
+struct Plane {
+    prepared: PreparedWing,
+    wing_section: panel::Wing,
+    tail_section: Option<panel::Wing>,
+}
+
+impl Plane {
+    /// Friction of every strip, from the airfoil at the angle that gives the same lift.
+    /// The error says why there is no sensible answer.
+    fn friction_cd(&self, solution: &WingSolution, speed: f64) -> Result<f64, &'static str> {
+        let sum = |section: &panel::Wing, strips: &[Strip]| {
+            let mut total = 0.0;
+            for strip in strips {
+                let reynolds = speed * strip.chord / VISCOSITY;
+                if reynolds < *REYNOLDS.start() {
+                    return Err(
+                        "There is no drag here, because part of the plane is too small or slow for the friction estimate.",
+                    );
+                }
+                if reynolds > *REYNOLDS.end() {
+                    return Err(
+                        "There is no drag here, because the plane is too large and fast for the friction estimate.",
+                    );
+                }
+                let cd = section
+                    .angle_for_lift(strip.cl)
+                    .and_then(|alpha| friction::analyze(section, alpha, reynolds).cd)
+                    .ok_or("Part of the wing or tail is close to stalling here. There is no reliable drag, and the real lift is lower than shown.")?;
+                total += cd * strip.chord * (strip.edges[1] - strip.edges[0]);
+            }
+            Ok(2.0 * total)
+        };
+        let mut total = sum(&self.wing_section, &solution.strips)?;
+        if let Some(section) = &self.tail_section {
+            total += sum(section, &solution.tail_strips)?;
+        }
+        Ok(total / self.prepared.planform.area())
+    }
+
+    /// How the plane flies by itself, as JSON, or why it cannot.
+    /// `back` is the balance point, in metres behind the front of the wing.
+    fn steady_flight(&self, back: f64, mass: f64) -> Result<String, &'static str> {
+        if back >= self.prepared.neutral_point() {
+            return Err(
+                "This plane is unstable: a small bump would make it pitch further and further. Move the balance point forward, or use a tail that is bigger or further back.",
+            );
+        }
+        const NO_BALANCE: &str = "This plane is stable, but no angle within reach both balances it and holds it up. Changing the tail angle is the usual cure: more negative raises the nose, less negative lowers it.";
+        let alpha = self.prepared.balanced_angle(back).ok_or(NO_BALANCE)?;
+        let solution = self.prepared.solve(alpha);
+        if solution.cl < 0.02 {
+            return Err(NO_BALANCE);
+        }
+        let pressure = mass * GRAVITY / (self.prepared.planform.area() * solution.cl);
+        let speed = (2.0 * pressure / DENSITY).sqrt();
+        let friction = self.friction_cd(&solution, speed);
+        let cd = friction.ok().map(|cd| cd + solution.induced_cd);
+        let note = friction.err().or((speed > MAX_SPEED)
+            .then_some("This is fast enough for air to compress, which the calculation ignores."));
+        Ok(format!(
+            r#"{{"alpha":{:.3},"speed":{speed:.3},"cl":{:.5},"cd":{},"sink":{},"note":{}}}"#,
+            alpha.to_degrees(),
+            solution.cl,
+            number(cd),
+            number(cd.map(|cd| speed * cd / solution.cl)),
+            text(note),
+        ))
+    }
+}
+
+/// Reads the tail and its airfoil, if the page asks for one, and checks that it fits.
+fn read_tail(query: &Query, wing: &Planform) -> Result<Option<(Tail, Naca4)>, String> {
+    if query.text("tail").is_err() {
+        return Ok(None);
+    }
+    let code = query.text("tcode")?;
+    let shape = Naca4::from_code(code).map_err(|e| format!("Tail airfoil: {e}"))?;
+    let tail = Tail {
+        planform: Planform {
+            span: query.number("tspan", "Tail span", 0.05, 50.0)?,
+            root_chord: query.number("troot", "Tail root chord", 0.02, 10.0)?,
+            tip_chord: query.number("ttip", "Tail tip chord", 0.02, 10.0)?,
+            sweep: query
+                .number("tsweep", "Tail sweep", -45.0, 60.0)?
+                .to_radians(),
+            dihedral: 0.0,
+            twist: 0.0,
+        },
+        back: query.number("tback", "Tail distance", 0.05, 100.0)?,
+        height: query.number("theight", "Tail height", -10.0, 10.0)?,
+        incidence: query
+            .number("tangle", "Tail angle", -15.0, 15.0)?
+            .to_radians(),
+    };
+    if tail.planform.aspect_ratio() < 1.0 {
+        return Err("The tail is wider front to back than side to side. Increase its span or shorten its chords.".to_string());
+    }
+    // Edges are straight, so checking both ends of the shared part is enough.
+    let shared = 0.5 * wing.span.min(tail.planform.span);
+    for y in [0.0, shared] {
+        let front_of_tail = tail.back + tail.planform.point(0.0, y)[0];
+        if front_of_tail < wing.point(1.0, y)[0] {
+            return Err(
+                "The tail overlaps the wing or is ahead of it. Move it further back.".to_string(),
+            );
+        }
+    }
+    Ok(Some((tail, shape)))
+}
+
 pub fn wing(query: &str, file: &str) -> Result<String, String> {
     let query = Query(query);
     let shape = query.shape(file)?;
@@ -186,77 +300,78 @@ pub fn wing(query: &str, file: &str) -> Result<String, String> {
     if planform.aspect_ratio() < 1.0 {
         return Err("This wing is wider front to back than side to side. Increase the span or shorten the chords.".to_string());
     }
-    // Above this, air compresses enough to matter, which the 3D method ignores.
-    let speed = query.number("speed", "Speed", 1.0, 100.0)?;
+    let tail = read_tail(&query, &planform)?;
+    let balance = query.number("cg", "Balance point", -20.0, 100.0)?;
+    let mass = query.number("mass", "Weight", 0.01, 500_000.0)?;
+    let speed = query.number("speed", "Speed", 1.0, MAX_SPEED)?;
     let alpha = query.alpha()?;
-    let smallest = planform.root_chord.min(planform.tip_chord);
-    let reynolds = |chord: f64| speed * chord / VISCOSITY;
-    if reynolds(smallest) < *REYNOLDS.start() {
-        return Err(format!(
-            "This wing is too small or slow for the friction estimate. Use a speed of at least {:.0} m/s, or chords of at least {:.2} m.",
-            (REYNOLDS.start() * VISCOSITY / smallest).ceil(),
-            (REYNOLDS.start() * VISCOSITY / speed * 100.0).ceil() / 100.0
-        ));
-    }
-    let largest = planform.root_chord.max(planform.tip_chord);
-    if reynolds(largest) > *REYNOLDS.end() {
-        return Err("This wing is too large and fast for the friction estimate. Reduce the speed or the chords.".to_string());
-    }
 
-    let section = shape.prepare()?;
-    let wing = PreparedWing::new(planform, |x| shape.camber_slope(x))
-        .ok_or("This wing shape could not be solved.")?;
-    // Friction of each strip, from the airfoil at the angle that gives the same lift.
-    let friction_cd = |solution: &WingSolution| -> Option<f64> {
-        let mut total = 0.0;
-        for strip in &solution.strips {
-            let alpha = section.angle_for_lift(strip.cl)?;
-            let friction = friction::analyze(&section, alpha, reynolds(strip.chord));
-            total += friction.cd? * strip.chord * (strip.edges[1] - strip.edges[0]);
+    let slope = |x| shape.camber_slope(x);
+    let prepared = match &tail {
+        Some((tail, airfoil)) => {
+            PreparedWing::with_tail(planform, slope, *tail, |x| airfoil.camber_slope(x))
         }
-        Some(2.0 * total / planform.area())
+        None => PreparedWing::new(planform, slope),
+    }
+    .ok_or("This shape could not be solved.")?;
+    let tail_section = match &tail {
+        Some((_, airfoil)) => Some(panel::prepare(airfoil).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let plane = Plane {
+        prepared,
+        wing_section: shape.prepare()?,
+        tail_section,
     };
 
     let polar = polar(|degrees| {
-        let solution = wing.solve(degrees.to_radians());
-        let friction = friction_cd(&solution);
+        let alpha = degrees.to_radians();
+        let solution = plane.prepared.solve(alpha);
+        let friction = plane.friction_cd(&solution, speed).ok();
         format!(
-            "[{degrees},{:.5},{},{:.6}]",
+            "[{degrees},{:.5},{},{:.6},{:.5}]",
             solution.cl,
             number(friction.map(|cd| cd + solution.induced_cd)),
-            solution.induced_cd
+            solution.induced_cd,
+            plane.prepared.moment(alpha, balance),
         )
     });
-    let solution = wing.solve(alpha.to_radians());
-    let friction = friction_cd(&solution);
-    let note = friction.is_none().then_some(
-        "Part of the wing is close to stalling here. There is no reliable drag, and the real lift is lower than shown.",
-    );
+    let solution = plane.prepared.solve(alpha.to_radians());
+    let friction = plane.friction_cd(&solution, speed);
+    let steady = plane.steady_flight(balance, mass);
+    let neutral = plane.prepared.neutral_point();
     let newtons = 0.5 * DENSITY * speed * speed * planform.area() * solution.cl;
+    let points =
+        |outline: &[Point]| list(outline.iter().map(|p| format!("[{:.5},{:.5}]", p.x, p.y)));
+    let strips = |strips: &[Strip]| {
+        list(strips.iter().map(|s| {
+            format!(
+                "[{:.5},{:.5},{:.5},{:.5}]",
+                s.edges[0], s.edges[1], s.chord, s.cl
+            )
+        }))
+    };
     Ok(format!(
-        r#"{{"name":"{}","outline":{},"area":{:.4},"aspectRatio":{:.3},"meanChord":{:.4},"neutralPoint":{:.4},"reynolds":{:.0},"cl":{:.5},"inducedCd":{:.6},"frictionCd":{},"newtons":{newtons:.3},"kilograms":{:.3},"note":{},"shapeNote":{},"strips":{},"polar":{polar}}}"#,
+        r#"{{"name":"{}","outline":{},"tailOutline":{},"area":{:.4},"aspectRatio":{:.3},"meanChord":{:.4},"neutralPoint":{neutral:.4},"margin":{:.5},"steady":{},"steadyProblem":{},"moment":{:.5},"reynolds":{:.0},"cl":{:.5},"inducedCd":{:.6},"frictionCd":{},"newtons":{newtons:.3},"kilograms":{:.3},"note":{},"shapeNote":{},"strips":{},"tailStrips":{},"polar":{polar}}}"#,
         shape.name(),
-        list(
-            shape
-                .outline(16)
-                .iter()
-                .map(|p| format!("[{:.5},{:.5}]", p.x, p.y))
-        ),
+        points(&shape.outline(16)),
+        points(&tail.map_or(Vec::new(), |(_, airfoil)| airfoil.outline(16))),
         planform.area(),
         planform.aspect_ratio(),
         planform.mean_chord(),
-        wing.neutral_point(),
-        reynolds(planform.mean_chord()),
+        (neutral - balance) / planform.mean_chord(),
+        steady.as_deref().unwrap_or("null"),
+        text(steady.as_ref().err().copied()),
+        plane.prepared.moment(alpha.to_radians(), balance),
+        speed * planform.mean_chord() / VISCOSITY,
         solution.cl,
         solution.induced_cd,
-        number(friction),
+        number(friction.ok()),
         newtons / GRAVITY,
-        text(note),
+        text(friction.err()),
         text(shape.note().as_deref()),
-        list(solution.strips.iter().map(|s| format!(
-            "[{:.5},{:.5},{:.5},{:.5}]",
-            s.edges[0], s.edges[1], s.chord, s.cl
-        ))),
+        strips(&solution.strips),
+        strips(&solution.tail_strips),
     ))
 }
 
@@ -279,8 +394,9 @@ fn text(value: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    const WING: &str =
-        "code=2412&span=10&root=1.5&tip=1&sweep=5&dihedral=3&twist=-2&speed=50&alpha=4";
+    const WING: &str = "code=2412&span=10&root=1.5&tip=1&sweep=5&dihedral=3&twist=-2&speed=50&alpha=4&cg=0.3&mass=600";
+    const TAIL: &str =
+        "&tail=on&tcode=0009&tspan=3&troot=0.9&ttip=0.6&tsweep=5&tback=5&theight=0.3&tangle=-2";
 
     fn field(json: &str, name: &str) -> f64 {
         let start = json.find(&format!("\"{name}\":")).expect("field") + name.len() + 3;
@@ -319,9 +435,43 @@ mod tests {
             let error = airfoil(query, "").expect_err("should be refused");
             assert!(error.contains(message), "{error}");
         }
-        let slow = wing(&WING.replace("speed=50", "speed=1"), "").expect_err("too slow");
-        assert!(slow.contains("too small or slow"));
+        let too_close = format!("{WING}{TAIL}").replace("tback=5", "tback=1");
+        let error = wing(&too_close, "").expect_err("overlaps");
+        assert!(error.contains("overlaps the wing"), "{error}");
         let stubby = wing(&WING.replace("span=10", "span=1"), "").expect_err("too stubby");
         assert!(stubby.contains("wider front to back"));
+    }
+
+    #[test]
+    fn slow_planes_have_no_drag_but_keep_their_stability() {
+        let json = wing(&WING.replace("speed=50", "speed=1"), "").expect("should work");
+        assert!(json.contains("too small or slow"));
+        assert!(json.contains("\"frictionCd\":null"));
+        assert!(field(&json, "margin").is_finite());
+    }
+
+    #[test]
+    fn steady_flight_holds_up_the_weight_without_tipping() {
+        let query = format!("{WING}{TAIL}").replace("cg=0.3", "cg=0.6");
+        let json = wing(&query, "").expect("should work");
+        let steady = &json[json.find("\"steady\":").expect("steady")..];
+        let (alpha, speed) = (field(steady, "alpha"), field(steady, "speed"));
+        let there = query
+            .replace("alpha=4", &format!("alpha={alpha}"))
+            .replace("speed=50", &format!("speed={speed}"));
+        let json = wing(&there, "").expect("should work");
+        assert!((field(&json, "kilograms") / 600.0 - 1.0).abs() < 1e-3);
+        assert!(field(&json, "moment").abs() < 1e-4);
+    }
+
+    #[test]
+    fn unstable_planes_are_explained() {
+        let json = wing(&WING.replace("cg=0.3", "cg=0.6"), "").expect("should work");
+        assert!(field(&json, "margin") < 0.0);
+        assert!(json.contains("\"steady\":null"));
+        assert!(json.contains("This plane is unstable"));
+        // A tail makes the same balance point safe.
+        let json = wing(&format!("{WING}{TAIL}").replace("cg=0.3", "cg=0.6"), "").expect("works");
+        assert!(field(&json, "margin") > 0.0);
     }
 }

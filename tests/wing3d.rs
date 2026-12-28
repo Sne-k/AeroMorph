@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use aeromorph::geometry::Naca4;
-use aeromorph::solver::wing3d::{Planform, PreparedWing, WingSolution};
+use aeromorph::solver::wing3d::{Planform, PreparedWing, Tail, WingSolution};
 
 fn prepare(planform: Planform, code: &str) -> PreparedWing {
     let airfoil = Naca4::from_code(code).expect("valid code");
@@ -111,4 +111,135 @@ fn shape_changes_have_the_right_effect() {
             ..plain
         }) < lift(plain)
     );
+}
+
+fn with_tail(wing: Planform, code: &str, tail: Tail) -> PreparedWing {
+    let airfoil = Naca4::from_code(code).expect("valid code");
+    PreparedWing::with_tail(wing, |x| airfoil.camber_slope(x), tail, |_| 0.0).expect("should solve")
+}
+
+/// A tail with a third of the wing's size, level with it.
+fn tail(back: f64) -> Tail {
+    let mut planform = planform(4.0, 1.0);
+    planform.span /= 2.0;
+    planform.root_chord /= 2.0;
+    planform.tip_chord /= 2.0;
+    Tail {
+        planform,
+        back,
+        height: 0.0,
+        incidence: 0.0,
+    }
+}
+
+/// Thin airfoil theory, integrated here for the centre line of a NACA 2412.
+#[test]
+fn curved_airfoil_tips_nose_down_as_theory_says() {
+    let airfoil = Naca4::from_code("2412").expect("valid code");
+    let steps = 20_000;
+    let theory: f64 = (0..steps)
+        .map(|i| PI * (f64::from(i) + 0.5) / f64::from(steps))
+        .map(|t| airfoil.camber_slope(0.5 * (1.0 - t.cos())) * ((2.0 * t).cos() - t.cos()))
+        .sum::<f64>()
+        * 0.5
+        * PI
+        / f64::from(steps);
+    let wing = prepare(planform(200.0, 1.0), "2412");
+    // About the quarter chord, the moment is the same at any angle.
+    for degrees in [0.0f64, 4.0] {
+        assert_within(wing.moment(degrees.to_radians(), 0.25), theory, 0.06);
+    }
+}
+
+#[test]
+fn a_tail_far_from_the_wing_works_alone() {
+    let wing = planform(8.0, 0.4);
+    let mut far = tail(500.0);
+    far.height = 500.0;
+    let both = with_tail(wing, "0012", far).solve(0.05);
+    let alone = prepare(wing, "0012").solve(0.05);
+    let share = far.planform.area() / wing.area();
+    let small = prepare(far.planform, "0012").solve(0.05);
+    assert_within(both.cl, alone.cl + share * small.cl, 1e-3);
+    assert_within(
+        both.induced_cd,
+        alone.induced_cd + share * small.induced_cd,
+        1e-2,
+    );
+}
+
+/// Every drop in lift along the wing leaves a vortex behind. Far back, the one at a
+/// distance y from the middle and its mirror image push the air there down at
+/// drop / (pi y), which can be added up by hand.
+#[test]
+fn the_wing_pushes_air_down_onto_the_tail() {
+    let wing = planform(8.0, 0.4);
+    let mut small = tail(400.0);
+    small.planform.span = 0.6;
+    small.planform.root_chord = 0.15;
+    small.planform.tip_chord = 0.15;
+    let alpha = 0.05;
+    let solution = with_tail(wing, "0012", small).solve(alpha);
+    let alone = prepare(small.planform, "0012").solve(alpha);
+    let lift = |s: &[aeromorph::solver::wing3d::Strip]| -> f64 {
+        s.iter()
+            .map(|s| s.cl * s.chord * (s.edges[1] - s.edges[0]))
+            .sum()
+    };
+    let felt = alpha * lift(&solution.tail_strips) / lift(&alone.strips);
+    let load: Vec<f64> = solution
+        .strips
+        .iter()
+        .map(|s| 0.5 * s.cl * s.chord)
+        .collect();
+    let outside = load.iter().skip(1).chain(&[0.0]);
+    let theory: f64 = solution
+        .strips
+        .iter()
+        .zip(load.iter().zip(outside))
+        .map(|(strip, (here, next))| (here - next) / (PI * strip.edges[1]))
+        .sum();
+    assert_within(alpha - felt, theory, 0.04);
+}
+
+/// A tail in the wing's wake must not depend on how it lines up with the grid.
+#[test]
+fn small_changes_to_the_tail_have_small_effects() {
+    let neutral = |span: f64, height: f64| {
+        let mut tail = tail(4.0);
+        tail.planform.span = span;
+        tail.height = height;
+        with_tail(planform(8.0, 0.4), "2412", tail).neutral_point()
+    };
+    let points: Vec<f64> = (0..12)
+        .map(|i| neutral(1.8 + 0.02 * f64::from(i), 0.0))
+        .collect();
+    let steps: Vec<f64> = points.windows(2).map(|p| p[1] - p[0]).collect();
+    let average = steps.iter().sum::<f64>() / steps.len() as f64;
+    for step in steps {
+        assert_within(step, average, 0.25);
+    }
+    assert_within(neutral(2.0, 0.01), neutral(2.0, 0.0), 0.01);
+}
+
+#[test]
+fn balance_and_stability_agree() {
+    let mut tail = tail(3.0);
+    tail.incidence = -0.02;
+    let plane = with_tail(planform(8.0, 0.4), "2412", tail);
+    let neutral = plane.neutral_point();
+    assert!(neutral > prepare(planform(8.0, 0.4), "2412").neutral_point() + 0.1);
+    // About the neutral point the moment does not change with the angle.
+    let change = |back| plane.moment(0.02, back) - plane.moment(0.0, back);
+    assert!(change(neutral).abs() < 0.02 * change(neutral - 0.1).abs());
+    assert!(change(neutral - 0.1) < 0.0 && change(neutral + 0.1) > 0.0);
+
+    let back = neutral - 0.1;
+    let angle = plane.balanced_angle(back).expect("balances");
+    assert!(plane.moment(angle, back).abs() < 1e-9);
+    assert!(plane.solve(angle).cl > 0.0);
+    // Pointing the tail further down raises the nose.
+    tail.incidence = -0.025;
+    let raised = with_tail(planform(8.0, 0.4), "2412", tail);
+    assert!(raised.balanced_angle(back).expect("balances") > angle);
 }
