@@ -1,0 +1,3 @@
+let foil = naca("0012")
+solve foil at { mach: 0.8, alpha: 1.25deg }
+output CL, CD, CP

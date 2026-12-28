@@ -8,7 +8,7 @@
 
 use std::f64::consts::PI;
 
-use super::{PressurePoint, Solution, SolveError};
+use super::{Method, PressurePoint, Solution, SolveError};
 use crate::geometry::{Naca4, Point};
 
 /// Panels on each of the upper and lower surfaces.
@@ -230,6 +230,7 @@ impl Wing {
             // Kutta-Joukowski: lift is proportional to the total circulation.
             cl: 4.0 * PI * mix(self.circulation),
             cd: None,
+            method: Method::Panel,
             pressure: self
                 .panels
                 .iter()

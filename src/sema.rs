@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::geometry::{Airfoil, Diamond, Naca4};
 use crate::ir::{Case, Quantity, Run, Sweep, SweptWing};
+use crate::solver::transonic;
 use crate::syntax::Span;
 use crate::syntax::ast::{Expr, ExprKind, Field, Ident, Program, Stmt, StmtKind};
 
@@ -503,9 +504,12 @@ fn quantity(name: &Ident, mach: f64) -> Result<Quantity, Diagnostic> {
     match name.name.as_str() {
         "CL" => Ok(Quantity::Cl),
         "CP" => Ok(Quantity::Cp),
-        "CD" if mach > 1.0 => Ok(Quantity::Cd),
+        "CD" if mach >= *transonic::MACH.start() => Ok(Quantity::Cd),
         "CD" => fail(
-            "`CD` (drag) is not available below mach 1, because the subsonic solver ignores friction and would always say about 0",
+            format!(
+                "`CD` (drag) is not available below mach {}, because only drag from shock waves is calculated and air this slow has none",
+                transonic::MACH.start()
+            ),
             name.span,
         ),
         other => fail(

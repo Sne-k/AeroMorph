@@ -5,8 +5,15 @@ use std::time::Instant;
 use aeromorph::ir::{Case, Quantity, Run, Sweep, SweptWing};
 use aeromorph::plot::{LiftLine, lift_svg, pressure_svg};
 use aeromorph::sema::{Analysis, analyze};
-use aeromorph::solver::{Solution, SolveError, Solver};
+use aeromorph::solver::{Method, Solution, SolveError, Solver};
 use aeromorph::syntax::{Span, line_col, parse};
+
+/// Printed below results with partly supersonic air.
+const TRANSONIC_NOTE: &str =
+    "  note: part of this air is supersonic. Friction is left out, so a real shock wave would
+  be weaker and further forward, and lift lower. Air breaking away behind the shock, and
+  the shaking this can cause (buffet), are not calculated. At some speeds, air without
+  friction can also settle in more than one way, and only one of them is shown.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -65,12 +72,14 @@ fn run_case(solver: &mut Solver, path: &str, index: usize, case: &Case) -> Resul
     let solution = solver
         .solve(&case.airfoil, case.mach, case.alpha)
         .map_err(|e| format!("error: {e}"))?;
+    let method = solution.method;
     for output in &case.outputs {
         match output {
-            Quantity::Cl => println!("  CL = {:.4}", solution.cl),
+            Quantity::Cl => println!("  CL = {}", rounded(solution.cl, method.lift_decimals())),
             Quantity::Cd => {
-                if let Some(cd) = solution.cd {
-                    println!("  CD = {cd:.4} (from shock waves only; friction is not included)");
+                if let Some(cd) = solution.shock_drag() {
+                    let cd = rounded(cd, method.drag_decimals());
+                    println!("  CD = {cd} (from shock waves only; friction is not included)");
                 }
             }
             Quantity::Cp => {
@@ -79,7 +88,16 @@ fn run_case(solver: &mut Solver, path: &str, index: usize, case: &Case) -> Resul
             }
         }
     }
+    if method == Method::Transonic {
+        println!("{TRANSONIC_NOTE}");
+    }
     Ok(())
+}
+
+/// Rounding can leave a tiny negative number, which would print as -0.0000.
+fn rounded(value: f64, decimals: usize) -> String {
+    let scale = 10f64.powi(decimals as i32);
+    format!("{:.decimals$}", (value * scale).round() / scale + 0.0)
 }
 
 fn run_sweep(solver: &mut Solver, path: &str, index: usize, sweep: &Sweep) -> Result<(), String> {
@@ -87,11 +105,7 @@ fn run_sweep(solver: &mut Solver, path: &str, index: usize, sweep: &Sweep) -> Re
     let mut results: Vec<Vec<Result<Solution, SolveError>>> = Vec::new();
     for wing in &sweep.wings {
         println!("  {}: {} at mach {}", wing.name, wing.airfoil, wing.mach);
-        let solved = sweep
-            .alphas
-            .iter()
-            .map(|&alpha| solver.solve(&wing.airfoil, wing.mach, alpha));
-        results.push(solved.collect());
+        results.push(solver.solve_all(&wing.airfoil, wing.mach, &sweep.alphas));
     }
 
     // The same wing may appear at several speeds, so then the speed is part of its name.
@@ -127,14 +141,14 @@ fn run_sweep(solver: &mut Solver, path: &str, index: usize, sweep: &Sweep) -> Re
                 .as_ref()
                 .ok()
                 .and_then(|solution| match quantity {
-                    Quantity::Cl => Some(solution.cl),
-                    Quantity::Cd => solution.cd,
+                    Quantity::Cl => Some(rounded(solution.cl, solution.method.lift_decimals())),
+                    Quantity::Cd => solution
+                        .shock_drag()
+                        .map(|cd| rounded(cd, solution.method.drag_decimals())),
                     Quantity::Cp => None,
                 });
             match value {
-                // Rounding can leave a tiny negative number, which would print as -0.0000.
-                Some(value) if value.abs() < 0.00005 => print!("{:>width$.4}", 0.0),
-                Some(value) => print!("{value:>width$.4}"),
+                Some(value) => print!("{value:>width$}"),
                 None => print!("{:>width$}", "-"),
             }
         }
@@ -161,6 +175,20 @@ fn run_sweep(solver: &mut Solver, path: &str, index: usize, sweep: &Sweep) -> Re
         .any(|(quantity, ..)| *quantity == Quantity::Cd)
     {
         println!("  CD is from shock waves only; friction is not included");
+    }
+    if results
+        .iter()
+        .flatten()
+        .flatten()
+        .any(|solution| solution.method == Method::Transonic)
+    {
+        println!(
+            "  Lift with two decimals comes from the solver for partly supersonic air. It was"
+        );
+        println!(
+            "  up to 16% above the simpler method in tests, so a step between them is not real."
+        );
+        println!("{TRANSONIC_NOTE}");
     }
 
     let lines: Vec<LiftLine> = sweep
@@ -199,6 +227,19 @@ fn time(path: &str) -> Result<(), String> {
                 }
             }
         }
+    }
+    // These take seconds each, and preparing the shape is a small part of that.
+    let mut solver = Solver::default();
+    let all = points.len();
+    points.retain(|(airfoil, mach, alpha)| !solver.is_partly_supersonic(airfoil, *mach, *alpha));
+    if points.len() < all {
+        println!(
+            "leaving out {} calculations with partly supersonic air",
+            all - points.len()
+        );
+    }
+    if points.is_empty() {
+        return Err("error: that leaves nothing to measure".to_string());
     }
     let afresh = || -> Vec<_> {
         points

@@ -48,9 +48,10 @@ pub fn pressure_svg(case: &Case, solution: &Solution) -> String {
         height,
         &format!("Pressure around {}", case.airfoil),
         &format!(
-            "Mach {}, angle of attack {}°, lift coefficient {:.3}{drag}. Higher on the chart means lower pressure.",
+            "Mach {}, angle of attack {}°, lift coefficient {:.*}{drag}. Higher on the chart means lower pressure.",
             case.mach,
             tidy(case.alpha.to_degrees()),
+            solution.method.lift_decimals().min(3),
             solution.cl
         ),
     );

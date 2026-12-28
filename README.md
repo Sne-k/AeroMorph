@@ -39,6 +39,25 @@ wing (10% diamond) at mach 2, alpha 5.00 deg
 
 ![Pressure on a 10% thick diamond airfoil at Mach 2 and 5 degrees, constant on each face with a jump halfway along](docs/supersonic-plot.svg)
 
+Just below the speed of sound, air can go supersonic over part of a wing and end in a
+shock wave. AeroMorph notices this and switches to a third method, which takes a few
+seconds:
+
+```text
+let foil = naca("0012")
+solve foil at { mach: 0.8, alpha: 1.25deg }
+output CL, CD, CP
+```
+
+```text
+foil (NACA 0012) at mach 0.8, alpha 1.25 deg
+  CL = 0.36
+  CD = 0.023 (from shock waves only; friction is not included)
+  CP plot saved to transonic-cp.svg
+```
+
+![Pressure on a NACA 0012 airfoil at Mach 0.8 and 1.25 degrees, with a sudden jump at a strong shock wave 64% of the way along the upper surface and a weak one a third of the way along the lower surface](docs/transonic-plot.svg)
+
 A sweep tries many angles at once and charts the lift:
 
 ```text
@@ -80,6 +99,7 @@ cd AeroMorph
 cargo run                          # opens the app
 cargo run -- run demo.aero
 cargo run -- run supersonic.aero
+cargo run -- run transonic.aero
 cargo run -- run sweep.aero
 cargo run -- run compare.aero
 ```
@@ -121,7 +141,7 @@ sent over the internet. Close the terminal, or press Ctrl+C in it, to stop.
 | `let foil = naca("2412")` | Name a wing shape, using a NACA four-digit code |
 | `let wing = diamond(0.1)` | Name a diamond shape, here 10% as thick as it is long |
 | `solve foil at { mach: 0.1, alpha: 5deg }` | Set the air speed and the angle of attack (`deg` or `rad`) |
-| `output CL, CD, CP` | Ask for lift, shock drag (supersonic only) or the pressure plot |
+| `output CL, CD, CP` | Ask for lift, shock drag (from Mach 0.5) or the pressure plot |
 | `sweep a in -4deg..10deg step 1deg { ... }` | Repeat the `solve` lines inside for each angle, using `alpha: a`. Up to eight wings share one chart |
 
 Requests that make no sense are rejected, with the place in the file:
@@ -140,7 +160,8 @@ nose, such as diamond(0.1)
    solver-independent description of each case (AeroIR).
 3. **Solver:** chosen by speed. Below Mach 1, a vortex panel method (Kuethe and
    Chow) with 200 panels and a Prandtl-Glauert correction for compressibility.
-   Above Mach 1, shock-expansion theory.
+   Where that finds air faster than sound over part of the wing, the Euler equations
+   instead (see below). Above Mach 1, shock-expansion theory.
 4. **Plot:** pressure and lift are drawn as SVGs.
 
 Most of the subsonic work depends only on the wing's shape, so each shape is
@@ -151,6 +172,14 @@ above, that took about 25 ms instead of 370 ms on the author's computer, roughly
 ```sh
 cargo run --release -- time sweep.aero
 ```
+
+For partly supersonic air, the space around the wing is divided into rings of cells, 256
+around by 96 outwards, reaching about 50 chords away. The mass, momentum and energy that
+cross the sides of each cell are added up until nothing changes any more (the scheme of
+Jameson, Schmidt and Turkel, with multigrid). Each case is also solved with half as many
+cells each way. AeroMorph gives no answer if the flow does not settle, or if the finer
+grid changes CL by more than 0.01 or CD by more than 0.001. Angles in a sweep are solved
+up to four at a time.
 
 The app uses the same panel method and adds two more:
 
@@ -186,6 +215,29 @@ on average and by 0.06 at worst, at the nose.
 
 The supersonic solver is tested against the shock and expansion tables in NACA
 Report 1135, and against linear theory for thin wings at small angles.
+
+The solver for partly supersonic air (transonic flow) was checked on a NACA 0012 with a
+closed back edge:
+
+| Check | AeroMorph | Expected |
+|---|---|---|
+| Drag at Mach 0.5, 0 and 1.25 degrees, where there are no shocks | below 0.0001 | 0 |
+| CL at Mach 0.5, 1.25 degrees | 0.179 | 0.176 in [1] |
+| CL at Mach 0.8, 1.25 degrees | 0.360 | 0.328 to 0.365 in [2], 0.333 in [1] |
+| CD at Mach 0.8, 1.25 degrees | 0.0230 | 0.0220 to 0.0255 in [2], 0.0214 in [1] |
+| Shocks at Mach 0.85, 2 degrees, as a share of the chord | 0.93 above, 0.55 below | around 0.925 to 0.945 and 0.535 to 0.555 in [3] |
+| Pressure jump across the strong upper shock, on the surface | within 2% | normal-shock relations |
+
+These are published calculations without friction, not measurements:
+[1] [arXiv:2007.06840](https://arxiv.org/abs/2007.06840), [2] the seven results in Table 4 of
+[arXiv:2612.12354](https://arxiv.org/abs/2612.12354), and
+[3] [arXiv:2009.07096](https://arxiv.org/abs/2009.07096). They differ partly because lift
+depends on how far away the outer edge of the grid is. AeroMorph corrects for that, so
+moving the edge from 12.5 to 100 chords changes its lift at Mach 0.8 by 0.3%. Each doubling of the
+cells still lowers CL at Mach 0.8 a little (0.366, 0.360, 0.357). So lift near strong
+shocks is about 0.01 too high, and the last of the two decimals shown can be off by one.
+Weak shocks are blurred over about six cells. Where there are no shocks, seven NACA shapes
+gave a drag between -0.0001 and 0.0003 instead of 0, so CD has three decimals.
 
 The friction estimate matches the exact flat-plate solution to within 1.5%, and gives
 a drag of 0.0060 for a NACA 0012 at a Reynolds number of six million, where wind
@@ -232,8 +284,21 @@ within 0.002. Drag is usually within 2%, and 6% at worst.
   Mach number on friction, and of compressibility on 3D planes.
 - In AeroLang files, friction is ignored, so there is no friction drag and no stall. Below Mach 1,
   angles above 10 degrees give a warning and angles above 20 degrees are rejected.
-- Mixed flow is not supported: the air must be slower than sound everywhere on the
-  airfoil, or faster than sound everywhere with shocks attached to the nose.
+- Partly supersonic air is only calculated in AeroLang files, from Mach 0.5 to 0.85, up
+  to 4 degrees either way, for NACA shapes up to 18% thick and 4% curved. Cases near those
+  limits may still be refused, and so may very thin wings at 4 degrees.
+  Round-nosed wings above that speed are not supported, nor are shock waves that stand off
+  in front of a wing.
+- Leaving out friction matters most there. Real shock waves are weaker and further forward,
+  and lift is lower. Air breaking away behind a strong shock, and the shaking this can cause
+  (buffet), are not calculated.
+- Air without friction can sometimes settle in more than one way at the same speed and
+  angle. Starting from different flows gave the same answer in all 96 cases tried on eight
+  NACA shapes with a grid half as fine (one of the 384 starts did not settle), but that does
+  not rule it out for others.
+- Where the methods take over from each other, lift takes a small step, because the
+  Prandtl-Glauert correction is too low close to the speed of sound. Over seven
+  NACA shapes the step was 2 to 5% at Mach 0.5, 3 to 10% at Mach 0.6 and up to 16% above that.
 - Subsonic shapes are NACA four-digit sections from 5% to 30% thick, or in the app,
   files with shapes from 3% to 35% thick. Supersonic
   shapes are symmetric diamonds from 1% to 30% thick, up to Mach 5.
@@ -244,7 +309,7 @@ This is a hobby project. Do not use it to design anything that has to fly safely
 ## Ideas for later
 
 - Sweeps over speed as well as angle
-- Transonic flow through [SU2](https://su2code.github.io)
+- Partly supersonic air in the app's Airfoil tab
 
 ## Licence
 
