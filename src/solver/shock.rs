@@ -5,7 +5,7 @@
 //! flat faces this is exact for air without friction, as long as the shock waves
 //! stay attached to the nose and the air stays supersonic.
 
-use super::{PressurePoint, Solution, SolveError};
+use super::{Method, PressurePoint, Solution, SolveError};
 use crate::geometry::Diamond;
 
 const GAMMA: f64 = 1.4; // air
@@ -47,6 +47,7 @@ pub fn solve(shape: &Diamond, mach: f64, alpha: f64) -> Result<Solution, SolveEr
             .chain(face(0.0, 0.5, uf))
             .chain(face(0.5, 1.0, ur))
             .collect(),
+        method: Method::ShockExpansion,
     })
 }
 

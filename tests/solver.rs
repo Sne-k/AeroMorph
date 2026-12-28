@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use aeromorph::geometry::{Airfoil, Naca4, Point};
 use aeromorph::ir::Case;
-use aeromorph::solver::panel::Wing;
+use aeromorph::solver::panel::{self, Wing};
 use aeromorph::solver::{Solution, SolveError, Solver, solve};
 
 #[track_caller]
@@ -78,8 +78,10 @@ fn compressibility_raises_lift() {
 }
 
 #[test]
-fn locally_supersonic_flow_is_refused() {
-    let result = solve(&case("0012", 0.8, 5.0));
+fn the_panel_method_refuses_locally_supersonic_flow() {
+    let shape = Naca4::from_code("0012").expect("valid code");
+    let wing = panel::prepare(&shape).expect("should prepare");
+    let result = panel::solve(&wing, 0.8, 5.0f64.to_radians());
     assert_eq!(result, Err(SolveError::LocallySupersonic { mach: 0.8 }));
 }
 

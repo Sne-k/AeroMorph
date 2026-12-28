@@ -151,7 +151,9 @@ impl Naca4 {
         }
     }
 
-    fn surface(&self, x: f64, side: f64) -> Point {
+    /// The point of the lower (`side` -1) or upper (`side` 1) surface that belongs to
+    /// `x` on the centre line.
+    pub(crate) fn surface(&self, x: f64, side: f64) -> Point {
         // The last coefficient is the variant that closes the trailing edge to a point.
         let half_thickness = 5.0
             * self.thickness

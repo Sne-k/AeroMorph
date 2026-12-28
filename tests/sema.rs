@@ -131,7 +131,9 @@ fn statements_must_fit_together() {
 #[test]
 fn unavailable_outputs_are_rejected() {
     let start = "let f = naca(\"0012\") solve f at { mach: 0.1, alpha: 5deg } output ";
-    rejects(&format!("{start}CL, CD"), "CD", "friction");
+    rejects(&format!("{start}CL, CD"), "CD", "shock waves");
+    let fast = "let f = naca(\"0012\") solve f at { mach: 0.8, alpha: 1deg } output CD";
+    assert_eq!(single(&check(fast).unwrap()).outputs, [Quantity::Cd]);
     rejects(&format!("{start}LIFT"), "LIFT", "unknown output");
 }
 
@@ -280,7 +282,7 @@ fn sweeps_must_make_sense() {
         "plain number",
     );
     rejects(&sweep(range, &format!("{BODY}, CP")), "CP", "separate plot");
-    rejects(&sweep(range, &format!("{BODY}, CD")), "CD", "friction");
+    rejects(&sweep(range, &format!("{BODY}, CD")), "CD", "shock waves");
     rejects(
         &sweep(
             range,
