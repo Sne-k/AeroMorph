@@ -93,9 +93,11 @@ cargo run -- run compare.aero
 
 - **Airfoil:** compare up to four airfoils. Shows their shape, pressure, lift,
   friction drag and lift-to-drag ratio at a chosen Reynolds number.
-- **3D plane:** set the size and shape of a wing and an optional tail, the balance
-  point (centre of gravity) and the weight. Shows whether the plane is stable, the
-  speed and angle at which it flies by itself, how well it glides, and a 3D view.
+- **3D plane:** set the size and shape of a wing and an optional tail and fin, the
+  balance point (centre of gravity) and the weight. Shows whether the plane is stable,
+  the speed and angle at which it flies by itself, how well it glides, whether it points
+  itself back into the wind and pushes a low wing back up when it slips sideways, and a
+  3D view.
 
 Save keeps a plane as a small file, including any airfoil file it uses, and Open brings
 it back. The Examples menu has a two-seat trainer, a glider and a model plane to start
@@ -161,6 +163,10 @@ The app uses the same panel method and adds two more:
 - **3D planes:** a vortex lattice of 8 by 24 cells on each half of the wing and 8 by
   12 on each half of the tail, solved together so that the tail feels the air the
   wing pushes down. Friction is added strip by strip from the airfoils.
+- **Slipping sideways:** a fin of 8 by 12 cells joins the lattice, and the change in
+  side force, roll and yaw for a small slip is worked out from the opposite changes on
+  the two halves. It includes dihedral, sweep, the lift being carried, the wake drifting
+  sideways, and the way the wing, tail and fin affect each other.
 
 Coordinates in airfoil files are rounded, which would make the pressure jagged. So
 the outline is redrawn as the smoothest curve that stays, on average, within that
@@ -196,6 +202,19 @@ airfoil is within 6% of thin airfoil theory, and the air pushed down onto a dist
 tail is within 4% of a separate calculation. Refining the grid moves the neutral
 point by about 0.4% of the chord.
 
+For sideways slips, solving a whole plane at a small real slip gives the same answers as
+the shortcut of solving half of it, to within 1% for the two-seat trainer and for flat
+wings. With strong sweep, twist and a curved airfoil together, the wing's own small side
+force and yaw differ by about 15%, and its roll by 1%. The push on a fin by itself is 2
+to 7% below Helmbold's formula for aspect ratios from 1 to 4. The roll caused by dihedral
+is below lifting-line theory, by 14% at an aspect ratio of 6 and 4% at 20, because that
+theory ignores the front-to-back spread of lift. The roll caused by lift on a straight
+wing is within 10% of an estimate after Weissinger for aspect ratios from 2 to 6. For
+longer wings, where this roll is small, the two drift apart: at 10 it is 0.036 against
+0.025 per unit of lift coefficient. The yaw of the wing itself is about twice what a
+simple formula gives. In the examples it is 0.003 to 0.006, against 0.06 to 0.09 from
+the fin.
+
 The loss of lift to the slowed air was set by comparison with XFOIL, which AeroMorph
 itself does not use, on half of 30 airfoils and checked on the other half. It removes more
 than half of the average error in lift, which is still slightly high. 3D planes do not
@@ -215,9 +234,15 @@ lower. Morphing says nothing about how to build a wing that bends, or the force 
 - Improve works at a Reynolds number of 1,000,000 and low speed only. A better airfoil
   does not always make a better plane: the plane may need its tail angle or balance
   point changed to fly where the new airfoil is at its best.
-- Planes are a wing and a horizontal tail only. A body, fin or propeller is left out;
-  a body usually makes a plane less stable. Only pitching is checked, not turning or
-  rolling.
+- Planes are a wing, a horizontal tail and a fin only. A body or propeller is left out;
+  a body usually makes a plane less stable, both in pitch and in pointing into the wind.
+- The sideways results only say which way the plane is pushed when it starts to slip.
+  Whether it then rocks from side to side (Dutch roll) or slowly tightens into a turn
+  (spiral) is not calculated. That also needs the forces from turning and rolling, and
+  how the weight is spread out.
+- Where the tail touches the fin, the help it gives the fin is slightly underestimated,
+  by roughly 5 to 10% of the fin's push. The balance point is taken to be level with the middle
+  of the wing.
 - Drag needs a Reynolds number of at least 100,000 on every part, which rules out many
   small model planes. Their lift, balance and stability are still shown.
 
