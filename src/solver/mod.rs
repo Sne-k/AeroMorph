@@ -1,5 +1,6 @@
 //! Runs a case with the method that suits its speed.
 
+mod bubble;
 pub mod friction;
 pub mod panel;
 pub mod shock;

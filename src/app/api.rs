@@ -12,7 +12,13 @@ const DENSITY: f64 = 1.225; // kg/m3
 const VISCOSITY: f64 = 1.461e-5; // m2/s, kinematic
 const GRAVITY: f64 = 9.807; // m/s2
 
-const REYNOLDS: std::ops::RangeInclusive<f64> = 1e5..=3e7;
+const REYNOLDS: std::ops::RangeInclusive<f64> = 7e4..=3e7;
+/// Small parts of a plane, such as the tail of a model, may be slower than that.
+const SLOWEST: f64 = 4e4;
+/// Drag is rough on slow parts, and where air lifts off without settling again: off by
+/// about a quarter on average. On up to this share of the area of wing and tail, that
+/// changes the total by about 6%, less than the usual error of the friction estimate.
+const MAX_ROUGH_AREA: f64 = 0.25;
 
 /// An airfoil the page asked about.
 enum Shape {
@@ -241,6 +247,12 @@ pub fn improved(query: &str, file: &str) -> Result<String, String> {
 }
 
 fn lift_off_note(friction: &Friction) -> String {
+    if let Some((side, x)) = friction.open_bubble() {
+        return format!(
+            "The air lifts off the {side} surface {:.0}% of the way back and does not settle on it again, which small, slow wings are prone to. There is no reliable drag here. Real drag is high, and the real lift is lower than shown.",
+            x * 100.0
+        );
+    }
     let (side, x) = match (friction.upper.separation, friction.lower.separation) {
         (Some(upper), Some(lower)) if lower < upper => ("lower", lower),
         (Some(upper), _) => ("upper", upper),
@@ -269,25 +281,22 @@ impl Plane {
     /// Friction of every strip, from the airfoil at the angle that gives the same lift.
     /// The error says why there is no sensible answer.
     fn friction_cd(&self, solution: &WingSolution, speed: f64) -> Result<f64, &'static str> {
-        let sum = |section: &panel::Wing, strips: &[Strip]| {
+        const STALLING: &str = "Part of the wing or tail is close to stalling here. There is no reliable drag, and the real lift is lower than shown.";
+        const LIFTED_OFF: &str = "There is no reliable drag here. At this low speed the air lifts off part of the wing or tail and does not settle on it again. Real drag is high, and the real lift is lower than shown. More speed, a longer chord or another airfoil may help.";
+        self.check_size(solution, speed)?;
+        let (mut area, mut rough_area) = (0.0, 0.0);
+        let mut sum = |section: &panel::Wing, strips: &[Strip]| {
             let mut total = 0.0;
             for strip in strips {
                 let reynolds = speed * strip.chord / VISCOSITY;
-                if reynolds < *REYNOLDS.start() {
-                    return Err(
-                        "There is no drag here, because part of the plane is too small or slow for the friction estimate.",
-                    );
+                let alpha = section.angle_for_lift(strip.cl).ok_or(STALLING)?;
+                let friction = friction::analyze(section, alpha, reynolds);
+                let strip_area = strip.chord * (strip.edges[1] - strip.edges[0]);
+                area += strip_area;
+                if friction.cd.is_none() || reynolds < *REYNOLDS.start() {
+                    rough_area += strip_area;
                 }
-                if reynolds > *REYNOLDS.end() {
-                    return Err(
-                        "There is no drag here, because the plane is too large and fast for the friction estimate.",
-                    );
-                }
-                let cd = section
-                    .angle_for_lift(strip.cl)
-                    .and_then(|alpha| friction::analyze(section, alpha, reynolds).cd)
-                    .ok_or("Part of the wing or tail is close to stalling here. There is no reliable drag, and the real lift is lower than shown.")?;
-                total += cd * strip.chord * (strip.edges[1] - strip.edges[0]);
+                total += friction.rough_cd.ok_or(STALLING)? * strip_area;
             }
             Ok(2.0 * total)
         };
@@ -295,7 +304,35 @@ impl Plane {
         if let Some(section) = &self.tail_section {
             total += sum(section, &solution.tail_strips)?;
         }
+        if rough_area > MAX_ROUGH_AREA * area {
+            return Err(LIFTED_OFF);
+        }
         Ok(total / self.prepared.planform.area())
+    }
+
+    /// Whether the friction estimate holds for a plane of this size at this speed.
+    fn check_size(&self, solution: &WingSolution, speed: f64) -> Result<(), &'static str> {
+        let (mut area, mut slow_area, mut slowest) = (0.0, 0.0, f64::INFINITY);
+        for strip in solution.strips.iter().chain(&solution.tail_strips) {
+            let reynolds = speed * strip.chord / VISCOSITY;
+            if reynolds > *REYNOLDS.end() {
+                return Err(
+                    "There is no drag here, because the plane is too large and fast for the friction estimate.",
+                );
+            }
+            let strip_area = strip.chord * (strip.edges[1] - strip.edges[0]);
+            area += strip_area;
+            if reynolds < *REYNOLDS.start() {
+                slow_area += strip_area;
+            }
+            slowest = slowest.min(reynolds);
+        }
+        if slowest < SLOWEST || slow_area > MAX_ROUGH_AREA * area {
+            return Err(
+                "There is no drag here, because part of the plane is too small or slow for the friction estimate.",
+            );
+        }
+        Ok(())
     }
 
     /// How the plane flies by itself, as JSON, or why it cannot.
@@ -531,10 +568,35 @@ mod tests {
 
     #[test]
     fn slow_planes_have_no_drag_but_keep_their_stability() {
-        let json = wing(&WING.replace("speed=50", "speed=1"), "").expect("should work");
+        let json = wing(
+            &WING
+                .replace("speed=50", "speed=1")
+                .replace("root=1.5&tip=1", "root=0.6&tip=0.4"),
+            "",
+        )
+        .expect("should work");
         assert!(json.contains("too small or slow"));
         assert!(json.contains("\"frictionCd\":null"));
         assert!(field(&json, "margin").is_finite());
+    }
+
+    /// A glider of 1.6 m at 8 m/s. Its tail is slower than the usual limit, but small.
+    const SMALL_GLIDER: &str = "code=2412&span=1.6&root=0.2&tip=0.15&sweep=2&dihedral=4&twist=-1&speed=8&alpha=4&cg=0.08&mass=0.6&tail=on&tcode=0009&tspan=0.45&troot=0.11&ttip=0.09&tsweep=5&tback=0.7&theight=0.03&tangle=-1.5";
+
+    #[test]
+    fn a_small_glider_has_drag_unless_too_much_of_it_is_slow() {
+        let json = wing(SMALL_GLIDER, "").expect("should work");
+        assert!((0.01..0.04).contains(&field(&json, "frictionCd")), "{json}");
+        let narrow = SMALL_GLIDER.replace("root=0.2&tip=0.15", "root=0.12&tip=0.1");
+        let json = wing(&narrow, "").expect("should work");
+        assert!(json.contains("too small or slow"));
+    }
+
+    #[test]
+    fn air_that_never_settles_is_explained() {
+        let json = airfoil("code=0015&re=70000&mach=0&alpha=0", "").expect("should work");
+        assert!(json.contains("does not settle on it again"), "{json}");
+        assert!(json.contains("\"cd\":null"));
     }
 
     #[test]
